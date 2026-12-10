@@ -1,0 +1,2546 @@
+<!DOCTYPE html>
+<html lang="fi" class="dark">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>KeskusteluHub — Viestipalvelu & AI-Chat</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- MQTT.js reaaliaikaiseen monikäyttäjäverkkoon (toimii suoraan ilman Firebasea) -->
+    <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+    <!-- Inter-fontti -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    fontFamily: { sans: ['Inter', 'sans-serif'] }
+                }
+            }
+        };
+    </script>
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background: radial-gradient(circle at top left, #1e1b4b 0%, #0f172a 45%, #020617 100%);
+            color: #f8fafc;
+            overflow-x: hidden;
+        }
+        .glass-panel {
+            background: rgba(15, 23, 42, 0.78);
+            backdrop-filter: blur(18px);
+            -webkit-backdrop-filter: blur(18px);
+            border: 1px solid rgba(148, 163, 184, 0.14);
+        }
+        .custom-scroll::-webkit-scrollbar {
+            width: 6px;
+            height: 6px;
+        }
+        .custom-scroll::-webkit-scrollbar-track {
+            background: transparent;
+        }
+        .custom-scroll::-webkit-scrollbar-thumb {
+            background: rgba(148, 163, 184, 0.25);
+            border-radius: 999px;
+        }
+        .custom-scroll::-webkit-scrollbar-thumb:hover {
+            background: rgba(148, 163, 184, 0.45);
+        }
+        @keyframes fadeIn {
+            from { opacity: 0; }
+            to { opacity: 1; }
+        }
+        @keyframes slideUp {
+            from { opacity: 0; transform: translateY(14px) scale(0.98); }
+            to { opacity: 1; transform: translateY(0) scale(1); }
+        }
+        .animate-fade-in { animation: fadeIn 0.22s ease-out forwards; }
+        .animate-slide-up { animation: slideUp 0.26s ease-out forwards; }
+    </style>
+</head>
+<body class="min-h-screen flex flex-col antialiased selection:bg-indigo-500/40 selection:text-white">
+
+    <!-- Toast-ilmoituspalkki -->
+    <div id="toast-container" class="fixed top-4 right-4 z-[70] flex flex-col gap-2 max-w-xs sm:max-w-sm pointer-events-none"></div>
+
+    <!-- Vahvistusmodaali (korvaa alert/confirm-ikkunat) -->
+    <div id="confirm-modal" class="hidden fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-fade-in">
+        <div class="glass-panel w-full max-w-sm rounded-3xl p-6 shadow-2xl border border-slate-700/80 animate-slide-up">
+            <h3 id="confirm-title" class="text-lg font-bold text-white mb-2">Vahvista toiminto</h3>
+            <p id="confirm-message" class="text-sm text-slate-300 mb-6">Oletko varma?</p>
+            <div class="flex items-center justify-end gap-2.5">
+                <button id="confirm-cancel-btn" type="button" class="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 transition">
+                    Peruuta
+                </button>
+                <button id="confirm-ok-btn" type="button" class="px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white shadow-lg shadow-rose-600/25 transition">
+                    Poista
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Uusi ryhmä -modaali -->
+    <div id="create-group-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-fade-in">
+        <div class="glass-panel w-full max-w-md rounded-3xl p-6 shadow-2xl border border-slate-700/80 animate-slide-up">
+            <div class="flex items-center justify-between mb-4">
+                <h3 class="text-lg font-bold text-white">Luo uusi ryhmä</h3>
+                <button id="close-group-modal" type="button" class="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+                </button>
+            </div>
+            <form id="create-group-form" class="space-y-4">
+                <div>
+                    <label for="group-name-input" class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Ryhmän nimi</label>
+                    <input id="group-name-input" type="text" required maxlength="40" placeholder="Esim. Peliporukka" class="w-full rounded-2xl bg-slate-900/90 border border-slate-700/80 px-4 py-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition" />
+                </div>
+                <div>
+                    <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Valitse jäsenet</label>
+                    <div id="group-members-list" class="max-h-44 overflow-y-auto custom-scroll space-y-1.5 rounded-2xl bg-slate-900/60 border border-slate-800 p-2.5">
+                        <!-- Täytetään dynaamisesti -->
+                    </div>
+                </div>
+                <div class="flex items-center justify-end gap-2 pt-2">
+                    <button id="cancel-group-btn" type="button" class="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 transition">Peruuta</button>
+                    <button type="submit" class="px-5 py-2.5 rounded-xl bg-gradient-to-r from-indigo-500 to-purple-600 hover:brightness-110 text-xs font-semibold text-white shadow-lg shadow-indigo-600/25 transition">Luo ryhmä</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Muokkaa ryhmää -modaali (nimi, jäsenet, poisto) -->
+    <div id="edit-group-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-fade-in">
+        <div class="glass-panel w-full max-w-md rounded-3xl p-6 shadow-2xl border border-slate-700/80 animate-slide-up">
+            <div class="flex items-center justify-between mb-4">
+                <h3 class="text-lg font-bold text-white">Muokkaa ryhmää</h3>
+                <button id="close-edit-group-modal" type="button" class="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+                </button>
+            </div>
+            <form id="edit-group-form" class="space-y-4">
+                <div>
+                    <label for="edit-group-name-input" class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Ryhmän nimi</label>
+                    <input id="edit-group-name-input" type="text" required maxlength="40" placeholder="Ryhmän nimi..." class="w-full rounded-2xl bg-slate-900/90 border border-slate-700/80 px-4 py-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition" />
+                </div>
+                <div>
+                    <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Jäsenet</label>
+                    <div id="edit-group-members-list" class="max-h-40 overflow-y-auto custom-scroll space-y-1.5 rounded-2xl bg-slate-900/60 border border-slate-800 p-2.5"></div>
+                </div>
+                <div>
+                    <label for="edit-group-add-member" class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Lisää jäsen nimellä (valinnainen)</label>
+                    <div class="flex gap-2">
+                        <input id="edit-group-add-member" type="text" placeholder="Käyttäjänimi..." class="flex-1 rounded-2xl bg-slate-900/90 border border-slate-700/80 px-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition" />
+                        <button id="edit-group-add-member-btn" type="button" class="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-cyan-300 transition">Lisää</button>
+                    </div>
+                </div>
+                <div class="flex items-center justify-between gap-2 pt-2 border-t border-slate-800/80">
+                    <button id="delete-group-btn" type="button" class="px-3.5 py-2.5 rounded-xl bg-rose-600/20 hover:bg-rose-600/35 border border-rose-500/40 text-xs font-semibold text-rose-300 transition">
+                        Poista ryhmä
+                    </button>
+                    <div class="flex items-center gap-2">
+                        <button id="cancel-edit-group-btn" type="button" class="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 transition">Peruuta</button>
+                        <button type="submit" class="px-5 py-2.5 rounded-xl bg-gradient-to-r from-indigo-500 to-purple-600 hover:brightness-110 text-xs font-semibold text-white shadow-lg shadow-indigo-600/25 transition">Tallenna</button>
+                    </div>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Muokkaa profiilia -modaali (käyttäjänimi, väri, salasana) -->
+    <div id="edit-profile-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-fade-in">
+        <div class="glass-panel w-full max-w-md rounded-3xl p-6 shadow-2xl border border-slate-700/80 animate-slide-up">
+            <div class="flex items-center justify-between mb-4">
+                <h3 class="text-lg font-bold text-white">Muokkaa profiilia</h3>
+                <button id="close-edit-profile-modal" type="button" class="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+                </button>
+            </div>
+            <form id="edit-profile-form" class="space-y-4">
+                <div>
+                    <label for="edit-profile-name" class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Näyttönimi</label>
+                    <input id="edit-profile-name" type="text" required minlength="2" maxlength="24" placeholder="Oma nimi..." class="w-full rounded-2xl bg-slate-900/90 border border-slate-700/80 px-4 py-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-cyan-500 transition" />
+                </div>
+                <div>
+                    <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Avatarin väri</label>
+                    <div id="profile-color-picker" class="flex flex-wrap gap-2"></div>
+                </div>
+                <div>
+                    <label for="edit-profile-password" class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Uusi salasana (valinnainen, väh. 4 merkkiä)</label>
+                    <input id="edit-profile-password" type="password" placeholder="Jätä tyhjäksi, jos et vaihda..." class="w-full rounded-2xl bg-slate-900/90 border border-slate-700/80 px-4 py-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-cyan-500 transition" />
+                </div>
+                <p id="edit-profile-error" class="hidden text-xs font-medium text-rose-400 bg-rose-500/10 border border-rose-500/30 rounded-xl px-3 py-2"></p>
+                <div class="flex items-center justify-end gap-2 pt-2">
+                    <button id="cancel-edit-profile-btn" type="button" class="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 transition">Peruuta</button>
+                    <button type="submit" class="px-5 py-2.5 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 hover:brightness-110 text-xs font-semibold text-white transition">Tallenna muutokset</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Uusi yksityisviesti -modaali -->
+    <div id="new-dm-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-fade-in">
+        <div class="glass-panel w-full max-w-sm rounded-3xl p-6 shadow-2xl border border-slate-700/80 animate-slide-up">
+            <div class="flex items-center justify-between mb-4">
+                <h3 class="text-lg font-bold text-white">Aloita yksityisviesti</h3>
+                <button id="close-new-dm-modal" type="button" class="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+                </button>
+            </div>
+            <form id="new-dm-form" class="space-y-4">
+                <div>
+                    <label for="new-dm-username" class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Käyttäjänimi</label>
+                    <input id="new-dm-username" type="text" required placeholder="Kirjoita vastaanottajan nimi..." class="w-full rounded-2xl bg-slate-900/90 border border-slate-700/80 px-4 py-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-cyan-500 transition" />
+                </div>
+                <div class="flex items-center justify-end gap-2">
+                    <button id="cancel-new-dm-btn" type="button" class="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 transition">Peruuta</button>
+                    <button type="submit" class="px-5 py-2.5 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 hover:brightness-110 text-xs font-semibold text-white transition">Avaa chat</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- AI-Avain -pikamodaali -->
+    <div id="ai-key-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-fade-in">
+        <div class="glass-panel w-full max-w-md rounded-3xl p-6 shadow-2xl border border-slate-700/80 animate-slide-up">
+            <div class="flex items-center justify-between mb-3">
+                <h3 class="text-lg font-bold text-white">Gemini AI -avain</h3>
+                <button id="close-ai-key-modal" type="button" class="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+                </button>
+            </div>
+            <p class="text-xs text-slate-300 mb-4 leading-relaxed">
+                Jos käytät sivustoa omalla verkkotunnuksella (esim. GitHub Pages), voit syöttää ilmaisen Google AI Studio -avaimen (<span class="text-purple-300">aistudio.google.com/apikey</span>), jotta AI-avustaja käyttää oikeaa Gemini-mallia.
+            </p>
+            <form id="ai-key-form" class="space-y-4">
+                <input id="ai-key-input" type="password" placeholder="AIzaSy..." class="w-full rounded-2xl bg-slate-900/90 border border-slate-700/80 px-4 py-3 text-xs font-mono text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-purple-500 transition" />
+                <div class="flex items-center justify-end gap-2">
+                    <button id="cancel-ai-key-btn" type="button" class="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 transition">Peruuta</button>
+                    <button type="submit" class="px-5 py-2.5 rounded-xl bg-gradient-to-r from-purple-500 to-indigo-600 hover:brightness-110 text-xs font-semibold text-white transition">Tallenna avain</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Live-verkon tilamodaali (ei vaadi Firebase-asetuksia) -->
+    <div id="cloud-info-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-fade-in">
+        <div class="glass-panel w-full max-w-md rounded-3xl p-6 shadow-2xl border border-slate-700/80 animate-slide-up">
+            <div class="flex items-center justify-between mb-4">
+                <div class="flex items-center gap-3">
+                    <div class="w-10 h-10 rounded-2xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0">
+                        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M8.111 16.404a5.5 5.5 0 017.778 0M12 20h.01m-7.08-7.071c3.904-3.905 10.236-3.905 14.141 0M1.394 9.393c5.857-5.857 15.355-5.857 21.213 0"/>
+                        </svg>
+                    </div>
+                    <div>
+                        <h3 class="text-lg font-bold text-white">Live-verkko</h3>
+                        <p class="text-xs text-slate-400">Automaattinen reaaliaikainen yhteys eri laitteiden välillä</p>
+                    </div>
+                </div>
+                <button id="cloud-info-close" type="button" class="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+                </button>
+            </div>
+
+            <div id="cloud-info-body" class="text-xs sm:text-sm text-slate-300 mb-5"></div>
+
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-2">
+                    <button id="reconnect-live-btn" type="button" class="px-3.5 py-2.5 rounded-xl bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/40 text-xs font-semibold text-emerald-200 transition">
+                        Yhdistä uudelleen
+                    </button>
+                    <button id="copy-site-link-btn" type="button" class="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-cyan-300 transition">
+                        Kopioi linkki
+                    </button>
+                </div>
+                <button id="cloud-info-ok" type="button" class="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-white transition">
+                    Sulje
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ===================================================================== -->
+    <!-- VAIHE 1: PÄÄSYKOODILUKITUS (hullunorsusika)                           -->
+    <!-- ===================================================================== -->
+    <section id="view-gate" class="flex-1 flex items-center justify-center p-4 animate-fade-in">
+        <div class="glass-panel w-full max-w-md rounded-3xl p-7 sm:p-9 shadow-2xl border border-slate-700/70 animate-slide-up">
+            <div class="flex flex-col items-center text-center mb-7">
+                <div class="w-16 h-16 rounded-2xl bg-gradient-to-br from-indigo-500 via-purple-500 to-cyan-400 flex items-center justify-center shadow-xl shadow-indigo-500/30 mb-4">
+                    <svg class="w-8 h-8 text-white" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/>
+                    </svg>
+                </div>
+                <h1 class="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">KeskusteluHub</h1>
+                <p class="text-sm text-slate-400 mt-1.5">Syötä sivuston pääsykoodi jatkaaksesi</p>
+            </div>
+
+            <form id="gate-form" class="space-y-4">
+                <div>
+                    <label for="gate-password" class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Sivuston salasana</label>
+                    <input id="gate-password" type="password" required autocomplete="off" placeholder="Syötä pääsykoodi..." class="w-full rounded-2xl bg-slate-900/90 border border-slate-700/80 px-4 py-3.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition" />
+                </div>
+                <p id="gate-error" class="hidden text-xs font-medium text-rose-400 bg-rose-500/10 border border-rose-500/30 rounded-xl px-3.5 py-2.5"></p>
+                <button type="submit" class="w-full py-3.5 rounded-2xl bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-400 hover:to-purple-500 text-white font-semibold text-sm shadow-lg shadow-indigo-600/25 transition active:scale-[0.99]">
+                    Avaa sivusto
+                </button>
+            </form>
+        </div>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- VAIHE 2: LAITEVALINTA (PC vai MOBIILI)                                -->
+    <!-- ===================================================================== -->
+    <section id="view-device" class="hidden flex-1 flex items-center justify-center p-4 animate-fade-in">
+        <div class="glass-panel w-full max-w-xl rounded-3xl p-7 sm:p-9 shadow-2xl border border-slate-700/70 animate-slide-up">
+            <div class="text-center mb-7">
+                <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 text-xs font-semibold mb-3">
+                    Valitse näkymä
+                </span>
+                <h2 class="text-2xl sm:text-3xl font-extrabold text-white">Millä laitteella käytät?</h2>
+                <p class="text-sm text-slate-400 mt-1.5">Voit vaihtaa PC- ja mobiilinäkymän välillä myös myöhemmin.</p>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <button id="choose-pc-btn" type="button" class="group text-left rounded-3xl bg-slate-900/80 hover:bg-indigo-950/60 border border-slate-700/80 hover:border-indigo-500/70 p-6 transition shadow-lg">
+                    <div class="w-12 h-12 rounded-2xl bg-indigo-500/20 text-indigo-400 flex items-center justify-center mb-4 group-hover:scale-110 transition">
+                        <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"/>
+                        </svg>
+                    </div>
+                    <h3 class="text-lg font-bold text-white">PC-versio</h3>
+                    <p class="text-xs text-slate-400 mt-1 leading-relaxed">Leveä työpöytänäkymä sivupalkilla, kanavilla, ryhmillä ja yksityisviesteillä.</p>
+                </button>
+
+                <button id="choose-mobile-btn" type="button" class="group text-left rounded-3xl bg-slate-900/80 hover:bg-purple-950/60 border border-slate-700/80 hover:border-purple-500/70 p-6 transition shadow-lg">
+                    <div class="w-12 h-12 rounded-2xl bg-purple-500/20 text-purple-400 flex items-center justify-center mb-4 group-hover:scale-110 transition">
+                        <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z"/>
+                        </svg>
+                    </div>
+                    <h3 class="text-lg font-bold text-white">Mobiiliversio</h3>
+                    <p class="text-xs text-slate-400 mt-1 leading-relaxed">Puhelimelle optimoitu tiivis näkymä alapalkilla ja nopealla navigoinnilla.</p>
+                </button>
+            </div>
+        </div>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- VAIHE 3: KIRJAUTUMINEN & TILIN LUONTI (Vähintään 4 merkin salasana)   -->
+    <!-- ===================================================================== -->
+    <section id="view-auth" class="hidden flex-1 flex items-center justify-center p-4 animate-fade-in">
+        <div class="glass-panel w-full max-w-md rounded-3xl p-7 sm:p-8 shadow-2xl border border-slate-700/70 animate-slide-up">
+            <div class="flex items-center justify-between mb-5">
+                <div class="flex items-center gap-3">
+                    <div class="w-11 h-11 rounded-2xl bg-gradient-to-br from-cyan-400 to-indigo-600 flex items-center justify-center font-extrabold text-white shadow-lg">
+                        KH
+                    </div>
+                    <div>
+                        <h2 class="text-xl font-bold text-white">KeskusteluHub</h2>
+                        <p id="auth-device-badge" class="text-xs text-cyan-300 font-medium">PC-versio</p>
+                    </div>
+                </div>
+                <button id="back-to-device-btn" type="button" class="text-xs font-medium text-slate-400 hover:text-white px-3 py-1.5 rounded-xl bg-slate-800/80 hover:bg-slate-700 transition">
+                    Vaihda laite
+                </button>
+            </div>
+
+            <!-- Välilehdet: Kirjaudu / Luo tili -->
+            <div class="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-900/90 border border-slate-800 mb-5">
+                <button id="tab-login" type="button" class="py-2.5 rounded-xl text-xs font-semibold bg-indigo-600 text-white shadow transition">
+                    Kirjaudu sisään
+                </button>
+                <button id="tab-register" type="button" class="py-2.5 rounded-xl text-xs font-semibold text-slate-400 hover:text-white transition">
+                    Luo uusi tili
+                </button>
+            </div>
+
+            <form id="auth-form" class="space-y-4">
+                <div>
+                    <label for="auth-username" class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Käyttäjänimi</label>
+                    <input id="auth-username" type="text" required minlength="2" maxlength="24" autocomplete="username" placeholder="Keksi oma käyttäjänimi..." class="w-full rounded-2xl bg-slate-900/90 border border-slate-700/80 px-4 py-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition" />
+                </div>
+                <div>
+                    <label for="auth-password" class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Salasana (vähintään 4 merkkiä)</label>
+                    <input id="auth-password" type="password" required minlength="4" autocomplete="current-password" placeholder="••••" class="w-full rounded-2xl bg-slate-900/90 border border-slate-700/80 px-4 py-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition" />
+                </div>
+
+                <p id="auth-error" class="hidden text-xs font-medium text-rose-400 bg-rose-500/10 border border-rose-500/30 rounded-xl px-3.5 py-2.5"></p>
+
+                <button id="auth-submit-btn" type="submit" class="w-full py-3.5 rounded-2xl bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-400 hover:to-purple-500 text-white font-semibold text-sm shadow-lg shadow-indigo-600/25 transition active:scale-[0.99]">
+                    Kirjaudu sisään
+                </button>
+            </form>
+
+            <!-- Live-verkon tila kirjautumisruudussa -->
+            <div class="mt-5 pt-4 border-t border-slate-800/80 flex items-center justify-between gap-2 text-xs">
+                <div class="flex items-center gap-2 text-slate-400">
+                    <span id="auth-sync-dot" class="w-2 h-2 rounded-full bg-amber-400"></span>
+                    <span id="auth-sync-label">Yhdistetään Live-verkkoon...</span>
+                </div>
+                <button id="auth-open-setup-btn" type="button" class="font-semibold text-cyan-400 hover:text-cyan-300 hover:underline transition">
+                    Yhteyden tila
+                </button>
+            </div>
+        </div>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- VAIHE 4: PÄÄSOVELLUS (PC- & MOBIILIVERSIO)                            -->
+    <!-- ===================================================================== -->
+    <section id="view-app" class="hidden flex-1 flex items-center justify-center p-0 sm:p-4 h-screen max-h-screen overflow-hidden">
+        <div id="app-shell" class="glass-panel w-full h-full sm:h-[94vh] max-w-6xl sm:rounded-3xl shadow-2xl border border-slate-700/70 flex flex-col md:flex-row overflow-hidden">
+
+            <!-- PC-SIVUPALKKI -->
+            <aside id="pc-sidebar" class="w-80 shrink-0 bg-slate-950/65 border-r border-slate-800/80 flex flex-col h-full">
+                <!-- Yläosa -->
+                <div class="p-4 border-b border-slate-800/80 flex items-center justify-between gap-2">
+                    <div class="flex items-center gap-2.5 min-w-0">
+                        <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-cyan-400 to-indigo-600 flex items-center justify-center font-extrabold text-sm text-white shrink-0">
+                            KH
+                        </div>
+                        <div class="min-w-0">
+                            <h1 class="text-sm font-bold text-white truncate">KeskusteluHub</h1>
+                            <button id="pc-sync-status-btn" type="button" class="flex items-center gap-1.5 text-[11px] text-slate-400 hover:text-white transition">
+                                <span id="pc-sync-dot" class="w-1.5 h-1.5 rounded-full bg-amber-400"></span>
+                                <span id="pc-sync-label" class="truncate">Yhdistetään...</span>
+                            </button>
+                        </div>
+                    </div>
+                    <div class="flex items-center gap-1.5 shrink-0">
+                        <button id="pc-notif-btn" type="button" title="Ilmoitukset" class="p-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-800 transition">
+                            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"/>
+                            </svg>
+                        </button>
+                        <button id="switch-to-mobile-btn" type="button" title="Vaihda mobiilinäkymään" class="p-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-800 transition">
+                            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z"/>
+                            </svg>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Kanavat, Ryhmät, Yksityisviestit -->
+                <div class="flex-1 overflow-y-auto custom-scroll p-3 space-y-5">
+                    <!-- Pääkanavat -->
+                    <div>
+                        <p class="px-2 text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-2">Kanavat</p>
+                        <div class="space-y-1.5">
+                            <button id="pc-nav-public" type="button" class="w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-2xl bg-slate-800/80 text-white border border-slate-700/60 transition">
+                                <div class="flex items-center gap-2.5 min-w-0">
+                                    <div class="w-8 h-8 rounded-xl bg-indigo-500/20 text-indigo-300 flex items-center justify-center font-bold text-sm shrink-0">#</div>
+                                    <div class="text-left min-w-0">
+                                        <p class="text-xs font-bold truncate">Päächat</p>
+                                        <p class="text-[11px] text-slate-400 truncate">Näkyy kaikille käyttäjille</p>
+                                    </div>
+                                </div>
+                                <span id="pc-badge-public" class="hidden px-2 py-0.5 rounded-full bg-rose-500 text-[10px] font-bold text-white">0</span>
+                            </button>
+
+                            <button id="pc-nav-ai" type="button" class="w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-2xl hover:bg-slate-800/60 text-slate-300 border border-transparent transition">
+                                <div class="flex items-center gap-2.5 min-w-0">
+                                    <div class="w-8 h-8 rounded-xl bg-purple-500/20 text-purple-300 flex items-center justify-center shrink-0">
+                                        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+                                    </div>
+                                    <div class="text-left min-w-0">
+                                        <p class="text-xs font-bold truncate">AI-Chat</p>
+                                        <p class="text-[11px] text-slate-400 truncate">Yksityinen avustaja</p>
+                                    </div>
+                                </div>
+                                <span class="px-2 py-0.5 rounded-full bg-purple-500/20 text-purple-300 text-[10px] font-semibold">Priva</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Ryhmät -->
+                    <div>
+                        <div class="flex items-center justify-between px-2 mb-2">
+                            <p class="text-[10px] font-bold uppercase tracking-wider text-slate-500">Ryhmät</p>
+                            <button id="pc-create-group-btn" type="button" class="text-[11px] font-semibold text-indigo-400 hover:text-indigo-300 transition">+ Luo</button>
+                        </div>
+                        <div id="pc-groups-list" class="space-y-1">
+                            <p class="px-2 text-xs text-slate-500">Ei vielä ryhmiä</p>
+                        </div>
+                    </div>
+
+                    <!-- Yksityisviestit -->
+                    <div>
+                        <div class="flex items-center justify-between px-2 mb-2">
+                            <p class="text-[10px] font-bold uppercase tracking-wider text-slate-500">Yksityisviestit</p>
+                            <button id="pc-new-dm-btn" type="button" class="text-[11px] font-semibold text-cyan-400 hover:text-cyan-300 transition">+ Uusi</button>
+                        </div>
+                        <div class="px-1 mb-2">
+                            <input id="pc-dm-search" type="text" placeholder="Hae käyttäjää..." class="w-full rounded-xl bg-slate-900/90 border border-slate-800 px-3 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-cyan-500" />
+                        </div>
+                        <div id="pc-users-list" class="space-y-1"></div>
+                    </div>
+                </div>
+
+                <!-- Kirjautunut käyttäjä -->
+                <div class="p-3 border-t border-slate-800/80 flex items-center justify-between gap-2 bg-slate-950/80">
+                    <div class="flex items-center gap-2.5 min-w-0">
+                        <div id="pc-user-avatar" class="w-9 h-9 rounded-full bg-indigo-500 flex items-center justify-center text-xs font-bold text-white shrink-0">?</div>
+                        <div class="min-w-0">
+                            <p id="pc-user-name" class="text-xs font-bold text-white truncate">Käyttäjä</p>
+                            <p class="text-[11px] text-emerald-400 flex items-center gap-1">
+                                <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span> Paikalla
+                            </p>
+                        </div>
+                    </div>
+                    <div class="flex items-center gap-1 shrink-0">
+                        <button id="pc-edit-profile-btn" type="button" title="Muokkaa nimeä ja profiilia" class="p-2 rounded-xl text-slate-400 hover:text-cyan-300 hover:bg-slate-800/80 transition">
+                            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/>
+                            </svg>
+                        </button>
+                        <button id="pc-logout-btn" type="button" title="Kirjaudu ulos" class="p-2 rounded-xl text-slate-400 hover:text-rose-400 hover:bg-slate-800/80 transition">
+                            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/>
+                            </svg>
+                        </button>
+                    </div>
+                </div>
+            </aside>
+
+            <!-- PÄÄSISÄLTÖALUE -->
+            <main class="flex-1 flex flex-col min-w-0 h-full bg-slate-900/35">
+
+                <!-- MOBIILIYLÄPALKKI -->
+                <header id="mobile-header" class="hidden px-4 py-3 border-b border-slate-800/80 bg-slate-950/85 flex items-center justify-between gap-2 shrink-0">
+                    <div class="flex items-center gap-2.5 min-w-0">
+                        <div class="w-8 h-8 rounded-xl bg-gradient-to-br from-cyan-400 to-indigo-600 flex items-center justify-center font-extrabold text-xs text-white shrink-0">KH</div>
+                        <div class="min-w-0">
+                            <h1 class="text-sm font-bold text-white truncate">KeskusteluHub</h1>
+                            <button id="mobile-sync-status-btn" type="button" class="flex items-center gap-1 text-[10px] text-slate-400">
+                                <span id="mobile-sync-dot" class="w-1.5 h-1.5 rounded-full bg-amber-400"></span>
+                                <span id="mobile-sync-label">Pilvi</span>
+                            </button>
+                        </div>
+                    </div>
+                    <div class="flex items-center gap-1.5 shrink-0">
+                        <button id="mobile-edit-profile-btn" type="button" title="Muokkaa profiilia" class="p-2 rounded-xl bg-slate-900 text-slate-300 hover:text-cyan-300 border border-slate-800">
+                            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
+                        </button>
+                        <button id="mobile-notif-btn" type="button" title="Ääni-ilmoitukset" class="p-2 rounded-xl bg-slate-900 text-slate-300 border border-slate-800">
+                            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"/></svg>
+                        </button>
+                        <button id="switch-to-pc-btn" type="button" title="PC-versio" class="px-2.5 py-1.5 rounded-xl bg-slate-900 text-[11px] font-semibold text-slate-300 border border-slate-800">PC</button>
+                        <button id="mobile-logout-btn" type="button" title="Ulos" class="p-2 rounded-xl bg-slate-900 text-slate-400 hover:text-rose-400 border border-slate-800">
+                            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/></svg>
+                        </button>
+                    </div>
+                </header>
+
+                <!-- 1. JULKINEN PÄÄCHAT -->
+                <div id="panel-public" class="flex-1 flex flex-col min-h-0">
+                    <div class="px-5 py-3.5 border-b border-slate-800/80 flex items-center justify-between gap-3 shrink-0 bg-slate-950/30">
+                        <div class="flex items-center gap-3 min-w-0">
+                            <div class="w-9 h-9 rounded-xl bg-indigo-500/20 text-indigo-300 flex items-center justify-center font-bold shrink-0">#</div>
+                            <div class="min-w-0">
+                                <div class="flex items-center gap-2">
+                                    <h2 class="text-sm sm:text-base font-bold text-white truncate">Päächat</h2>
+                                    <span class="px-2 py-0.5 rounded-full bg-indigo-500/20 border border-indigo-500/30 text-[10px] font-semibold text-indigo-300">Julkinen</span>
+                                </div>
+                                <p class="text-xs text-slate-400 truncate">Kaikki viestit näkyvät reaaliajassa kaikille käyttäjille</p>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div id="public-messages" class="flex-1 overflow-y-auto custom-scroll p-4 sm:p-5 space-y-3"></div>
+
+                    <form id="public-form" class="p-3 sm:p-4 border-t border-slate-800/80 bg-slate-950/40 flex items-center gap-2.5 shrink-0">
+                        <input id="public-input" type="text" autocomplete="off" placeholder="Kirjoita viesti kaikille..." class="flex-1 rounded-2xl bg-slate-900/90 border border-slate-700/80 px-4 py-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition" />
+                        <button type="submit" class="px-5 py-3 rounded-2xl bg-gradient-to-r from-indigo-500 to-purple-600 hover:brightness-110 text-sm font-semibold text-white shadow-lg shadow-indigo-600/25 transition shrink-0">
+                            Lähetä
+                        </button>
+                    </form>
+                </div>
+
+                <!-- 2. YKSITYINEN AI-CHAT -->
+                <div id="panel-ai" class="hidden flex-1 flex flex-col min-h-0">
+                    <div class="px-5 py-3.5 border-b border-slate-800/80 flex items-center justify-between gap-3 shrink-0 bg-slate-950/30">
+                        <div class="flex items-center gap-3 min-w-0">
+                            <div class="w-9 h-9 rounded-xl bg-purple-500/20 text-purple-300 flex items-center justify-center shrink-0">
+                                <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+                            </div>
+                            <div class="min-w-0">
+                                <div class="flex items-center gap-2">
+                                    <h2 class="text-sm sm:text-base font-bold text-white truncate">AI-Chat</h2>
+                                    <span class="px-2 py-0.5 rounded-full bg-purple-500/20 border border-purple-500/30 text-[10px] font-semibold text-purple-300">Yksityinen</span>
+                                </div>
+                                <p class="text-xs text-slate-400 truncate">Vain sinulle näkyvä AI-avustaja — ei koskaan Päächatissa</p>
+                            </div>
+                        </div>
+                        <div class="flex items-center gap-2 shrink-0">
+                            <button id="open-ai-key-btn" type="button" class="px-3 py-1.5 rounded-xl bg-purple-500/15 hover:bg-purple-500/25 border border-purple-500/30 text-xs font-semibold text-purple-300 transition">
+                                AI-avain
+                            </button>
+                            <button id="clear-ai-btn" type="button" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-300 transition">
+                                Tyhjennä
+                            </button>
+                        </div>
+                    </div>
+
+                    <div id="ai-messages" class="flex-1 overflow-y-auto custom-scroll p-4 sm:p-5 space-y-3"></div>
+
+                    <form id="ai-form" class="p-3 sm:p-4 border-t border-slate-800/80 bg-slate-950/40 flex items-center gap-2.5 shrink-0">
+                        <input id="ai-input" type="text" autocomplete="off" placeholder="Kysy AI-avustajalta mitä tahansa..." class="flex-1 rounded-2xl bg-slate-900/90 border border-slate-700/80 px-4 py-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-purple-500 transition" />
+                        <button id="ai-submit-btn" type="submit" class="px-5 py-3 rounded-2xl bg-gradient-to-r from-purple-500 to-indigo-600 hover:brightness-110 text-sm font-semibold text-white shadow-lg shadow-purple-600/25 transition shrink-0">
+                            Kysy
+                        </button>
+                    </form>
+                </div>
+
+                <!-- 3. RYHMÄ- / YKSITYISVIESTIHUONE -->
+                <div id="panel-room" class="hidden flex-1 flex flex-col min-h-0">
+                    <div class="px-4 sm:px-5 py-3.5 border-b border-slate-800/80 flex items-center justify-between gap-3 shrink-0 bg-slate-950/30">
+                        <div class="flex items-center gap-3 min-w-0">
+                            <button id="room-back-btn" type="button" class="hidden p-2 rounded-xl bg-slate-800/80 text-slate-200 hover:bg-slate-700 transition shrink-0">
+                                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7"/></svg>
+                            </button>
+                            <div id="room-avatar" class="w-9 h-9 rounded-full bg-cyan-500 flex items-center justify-center text-xs font-bold text-white shrink-0">DM</div>
+                            <div class="min-w-0">
+                                <h2 id="room-title" class="text-sm sm:text-base font-bold text-white truncate">Keskustelu</h2>
+                                <p id="room-subtitle" class="text-xs text-slate-400 truncate">Yksityisviesti</p>
+                            </div>
+                        </div>
+                        <button id="room-edit-group-btn" type="button" class="hidden px-3 py-1.5 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/35 border border-indigo-500/40 text-xs font-semibold text-indigo-200 transition shrink-0">
+                            Muokkaa ryhmää
+                        </button>
+                    </div>
+
+                    <div id="room-messages" class="flex-1 overflow-y-auto custom-scroll p-4 sm:p-5 space-y-3"></div>
+                    <div id="room-typing-indicator" class="hidden px-5 py-1.5 text-xs text-cyan-300 italic"></div>
+
+                    <form id="room-form" class="p-3 sm:p-4 border-t border-slate-800/80 bg-slate-950/40 flex items-center gap-2.5 shrink-0">
+                        <input id="room-input" type="text" autocomplete="off" placeholder="Kirjoita viesti..." class="flex-1 rounded-2xl bg-slate-900/90 border border-slate-700/80 px-4 py-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-cyan-500 transition" />
+                        <button type="submit" class="px-5 py-3 rounded-2xl bg-gradient-to-r from-cyan-500 to-indigo-600 hover:brightness-110 text-sm font-semibold text-white shadow-lg shadow-cyan-600/20 transition shrink-0">
+                            Lähetä
+                        </button>
+                    </form>
+                </div>
+
+                <!-- 4. MOBIILI: RYHMÄLISTA -->
+                <div id="panel-mobile-groups" class="hidden flex-1 flex flex-col min-h-0 p-4 overflow-y-auto custom-scroll">
+                    <div class="flex items-center justify-between mb-4">
+                        <h2 class="text-lg font-bold text-white">Ryhmät</h2>
+                        <button id="mobile-create-group-btn" type="button" class="px-3.5 py-2 rounded-xl bg-indigo-600 text-xs font-semibold text-white">+ Luo ryhmä</button>
+                    </div>
+                    <div id="mobile-groups-list" class="space-y-2"></div>
+                </div>
+
+                <!-- 5. MOBIILI: YKSITYISVIESTILISTA -->
+                <div id="panel-mobile-dm" class="hidden flex-1 flex flex-col min-h-0 p-4 overflow-y-auto custom-scroll">
+                    <div class="flex items-center justify-between mb-3">
+                        <h2 class="text-lg font-bold text-white">Yksityisviestit</h2>
+                        <button id="mobile-new-dm-btn" type="button" class="px-3.5 py-2 rounded-xl bg-cyan-600 text-xs font-semibold text-white">+ Uusi chat</button>
+                    </div>
+                    <input id="mobile-dm-search" type="text" placeholder="Hae käyttäjää..." class="w-full mb-3 rounded-2xl bg-slate-900/90 border border-slate-800 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-cyan-500" />
+                    <div id="mobile-users-list" class="space-y-2"></div>
+                </div>
+
+                <!-- MOBIILIALAPALKKI -->
+                <nav id="mobile-bottom-nav" class="hidden grid grid-cols-4 border-t border-slate-800/80 bg-slate-950/90 px-2 py-2 shrink-0">
+                    <button id="mob-tab-public" type="button" class="flex flex-col items-center gap-1 py-1.5 rounded-xl text-indigo-400">
+                        <span class="text-base font-bold">#</span>
+                        <span class="text-[10px] font-semibold">Päächat</span>
+                    </button>
+                    <button id="mob-tab-dm" type="button" class="flex flex-col items-center gap-1 py-1.5 rounded-xl text-slate-400">
+                        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8 10h.01M12 10h.01M16 10h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z"/></svg>
+                        <span class="text-[10px] font-semibold">Viestit</span>
+                    </button>
+                    <button id="mob-tab-groups" type="button" class="flex flex-col items-center gap-1 py-1.5 rounded-xl text-slate-400">
+                        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
+                        <span class="text-[10px] font-semibold">Ryhmät</span>
+                    </button>
+                    <button id="mob-tab-ai" type="button" class="flex flex-col items-center gap-1 py-1.5 rounded-xl text-slate-400">
+                        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+                        <span class="text-[10px] font-semibold">AI-Chat</span>
+                    </button>
+                </nav>
+            </main>
+        </div>
+    </section>
+
+    <script>
+        // =====================================================================
+        // 1. ASETUKSET & AUTOMAATTINEN LIVE-VERKKO (EI FIREBASEA)
+        //    Toimii suoraan selaimessa ja GitHub Pagesissa ilman palvelinasennusta!
+        // =====================================================================
+        const SITE_ACCESS_CODE = "hullunorsusika";
+        const TOPIC_PREFIX = "keskusteluhub_live_v3/";
+        const LOCAL_CACHE_KEY = "kh_live_cache_v3";
+        const MQTT_BROKERS = [
+            "wss://broker.emqx.io:8084/mqtt",
+            "wss://broker.hivemq.com:8884/mqtt"
+        ];
+
+        let runtimeGeminiApiKey = "";
+        const DEVICE_ID = 'dev_' + Math.random().toString(36).slice(2, 10) + '_' + Date.now().toString(36);
+
+        let mqttClient = null;
+        let currentBrokerIndex = 0;
+        let isLiveConnected = false;
+        let activeBrokerName = "";
+        let presenceInterval = null;
+        let typingRefreshInterval = null;
+        let lastTypingSentAt = 0;
+
+        // Saman selaimen välilehtien välinen välitön synkronointi
+        let broadcastChannel = null;
+        try {
+            if (typeof BroadcastChannel !== 'undefined') {
+                broadcastChannel = new BroadcastChannel('kh_live_bc_v3');
+            }
+        } catch {}
+
+        // Muistivälimuisti, joka synkronoituu reaaliajassa Live-verkon ja localStoragen kanssa
+        const liveStore = {
+            accounts: new Map(),
+            publicMessages: new Map(),
+            groups: new Map(),
+            dmMessages: new Map(),
+            groupMessages: new Map(),
+            typing: new Map()
+        };
+
+        // Sovelluksen tila
+        const state = {
+            deviceMode: 'pc',       // 'pc' tai 'mobile'
+            authTab: 'login',       // 'login' tai 'register'
+            currentUser: null,      // { username, accountKey, color }
+            activeChannel: 'public',// 'public', 'ai', 'groups-list', 'dm-list', 'group', 'dm'
+            activeRoomId: null,
+            activeRoomTarget: null,
+            publicMessagesCache: [],
+            editingPublicId: null,
+            accountsCache: [],
+            groupsCache: [],
+            dmMessagesCache: [],
+            groupMessagesCache: [],
+            typingCache: [],
+            editingRoomMsgId: null,
+            unreadCounts: {},
+            dmSearchQuery: '',
+            notificationsEnabled: true, // Ääni-ilmoitukset päällä oletuksena
+            seenMessageIds: new Set(),
+            initialLoaded: { public: false, dm: false, group: false },
+            aiHistory: [],
+            editingAiIndex: null,
+            isAiLoading: false,
+            pendingConfirmAction: null,
+            selectedProfileColor: '#6366f1'
+        };
+
+        // =====================================================================
+        // 2. APUFUNKTIOT (ULKOASU, TURVALLISUUS, ILMOITUKSET, LEIKEPÖYTÄ)
+        // =====================================================================
+        function makeUniqueId(prefix) {
+            return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+        }
+
+        function getUsernameKey(name) {
+            return String(name || '').trim().toLowerCase().replace(/[^a-z0-9äöå_-]/gi, '_');
+        }
+
+        function getDmRoomId(userA, userB) {
+            const pair = [getUsernameKey(userA), getUsernameKey(userB)].sort();
+            return `${pair[0]}__${pair[1]}`;
+        }
+
+        function escapeHtml(str) {
+            return String(str || '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        function getInitials(name) {
+            const clean = String(name || '?').trim();
+            const parts = clean.split(/\s+/);
+            if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+            return clean.slice(0, 2).toUpperCase();
+        }
+
+        function getAvatarColor(name) {
+            const colors = ['#6366f1', '#ec4899', '#06b6d4', '#10b981', '#f59e0b', '#8b5cf6', '#ef4444', '#14b8a6'];
+            let hash = 0;
+            const s = String(name || '');
+            for (let i = 0; i < s.length; i++) hash = s.charCodeAt(i) + ((hash << 5) - hash);
+            return colors[Math.abs(hash) % colors.length];
+        }
+
+        function hashPassword(pw) {
+            let h = 2166136261;
+            const s = String(pw || '') + '_kh_salt_2026';
+            for (let i = 0; i < s.length; i++) {
+                h ^= s.charCodeAt(i);
+                h = Math.imul(h, 16777619);
+            }
+            return 'h_' + (h >>> 0).toString(16);
+        }
+
+        function formatTime(ts) {
+            if (!ts) return '';
+            const d = new Date(ts);
+            return d.toLocaleTimeString('fi-FI', { hour: '2-digit', minute: '2-digit' });
+        }
+
+        function showView(viewId) {
+            ['view-gate', 'view-device', 'view-auth', 'view-app'].forEach(id => {
+                const el = document.getElementById(id);
+                if (el) el.classList.toggle('hidden', id !== viewId);
+            });
+        }
+
+        function showToast(message, type = 'info') {
+            const container = document.getElementById('toast-container');
+            if (!container) return;
+            const palette = {
+                success: 'bg-emerald-950/90 border-emerald-500/40 text-emerald-200',
+                error: 'bg-rose-950/90 border-rose-500/40 text-rose-200',
+                info: 'bg-slate-900/95 border-slate-700/80 text-slate-100'
+            };
+            const el = document.createElement('div');
+            el.className = `pointer-events-auto rounded-2xl border px-4 py-3 text-xs font-medium shadow-xl backdrop-blur-md animate-slide-up ${palette[type] || palette.info}`;
+            el.textContent = message;
+            container.appendChild(el);
+            setTimeout(() => {
+                el.style.opacity = '0';
+                el.style.transition = 'opacity 0.25s ease';
+                setTimeout(() => el.remove(), 260);
+            }, 3400);
+        }
+
+        function copyTextToClipboard(text, successMsg) {
+            try {
+                const ta = document.createElement('textarea');
+                ta.value = text;
+                ta.style.position = 'fixed';
+                ta.style.opacity = '0';
+                document.body.appendChild(ta);
+                ta.select();
+                document.execCommand('copy');
+                ta.remove();
+                showToast(successMsg, 'success');
+            } catch {
+                showToast('Kopiointi epäonnistui.', 'error');
+            }
+        }
+
+        // Jaettu AudioContext ääni-ilmoituksille
+        let sharedAudioCtx = null;
+        function ensureAudioUnlocked() {
+            try {
+                const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                if (!AudioCtx) return null;
+                if (!sharedAudioCtx) sharedAudioCtx = new AudioCtx();
+                if (sharedAudioCtx.state === 'suspended') sharedAudioCtx.resume();
+                return sharedAudioCtx;
+            } catch {
+                return null;
+            }
+        }
+        window.addEventListener('pointerdown', ensureAudioUnlocked, { passive: true });
+        window.addEventListener('keydown', ensureAudioUnlocked, { passive: true });
+
+        function playNotificationSound(kind = 'dm') {
+            try {
+                const ctx = ensureAudioUnlocked();
+                if (!ctx) return;
+                const now = ctx.currentTime;
+                const notes = kind === 'public' ? [660, 880] : [784, 1046.5];
+                notes.forEach((freq, i) => {
+                    const osc = ctx.createOscillator();
+                    const gain = ctx.createGain();
+                    osc.type = 'sine';
+                    osc.frequency.setValueAtTime(freq, now + i * 0.11);
+                    gain.gain.setValueAtTime(0.001, now + i * 0.11);
+                    gain.gain.exponentialRampToValueAtTime(0.09, now + i * 0.11 + 0.02);
+                    gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.11 + 0.22);
+                    osc.connect(gain);
+                    gain.connect(ctx.destination);
+                    osc.start(now + i * 0.11);
+                    osc.stop(now + i * 0.11 + 0.23);
+                });
+            } catch {}
+        }
+
+        function updateNotificationButtonsUI() {
+            const pcBtn = document.getElementById('pc-notif-btn');
+            const mobBtn = document.getElementById('mobile-notif-btn');
+            [pcBtn, mobBtn].forEach(btn => {
+                if (!btn) return;
+                if (state.notificationsEnabled) {
+                    btn.classList.add('text-emerald-400', 'border-emerald-500/40', 'bg-emerald-500/15');
+                    btn.classList.remove('text-slate-300');
+                    btn.title = 'Ääni- ja laiteilmoitukset päällä (klikkaa mykistääksesi)';
+                } else {
+                    btn.classList.remove('text-emerald-400', 'border-emerald-500/40', 'bg-emerald-500/15');
+                    btn.classList.add('text-slate-300');
+                    btn.title = 'Ilmoitukset pois päältä (klikkaa ottaaksesi käyttöön)';
+                }
+            });
+        }
+
+        async function toggleNotifications() {
+            ensureAudioUnlocked();
+            if (state.notificationsEnabled) {
+                state.notificationsEnabled = false;
+                updateNotificationButtonsUI();
+                showToast('Ääni- ja selainilmoitukset pois päältä.', 'info');
+                return;
+            }
+            state.notificationsEnabled = true;
+            updateNotificationButtonsUI();
+            playNotificationSound('dm');
+
+            if ('Notification' in window && Notification.permission !== 'granted') {
+                try {
+                    const perm = await Notification.requestPermission();
+                    if (perm === 'granted') {
+                        showToast('Ääni- ja laiteilmoitukset käytössä PC:llä ja puhelimessa!', 'success');
+                        return;
+                    }
+                } catch {}
+            }
+            showToast('Ääni-ilmoitukset päällä!', 'success');
+        }
+
+        function triggerIncomingNotification({ title, body, channelKey, onClick }) {
+            const isViewingChannel =
+                (channelKey === 'public' && state.activeChannel === 'public') ||
+                (channelKey === `dm:${state.activeRoomId}` && state.activeChannel === 'dm') ||
+                (channelKey === `group:${state.activeRoomId}` && state.activeChannel === 'group');
+
+            if (!isViewingChannel || document.hidden) {
+                state.unreadCounts[channelKey] = (state.unreadCounts[channelKey] || 0) + 1;
+                updateUnreadBadgesUI();
+            }
+
+            if (state.notificationsEnabled) {
+                playNotificationSound(channelKey === 'public' ? 'public' : 'dm');
+                if (!isViewingChannel || document.hidden) {
+                    if ('Notification' in window && Notification.permission === 'granted') {
+                        try {
+                            const n = new Notification(title, { body: String(body || '').slice(0, 120) });
+                            n.onclick = () => {
+                                window.focus();
+                                if (onClick) onClick();
+                                n.close();
+                            };
+                        } catch {}
+                    } else {
+                        showToast(`🔔 ${title}: ${String(body || '').slice(0, 60)}`, 'info');
+                    }
+                }
+            }
+        }
+
+        function updateUnreadBadgesUI() {
+            const pubBadge = document.getElementById('pc-badge-public');
+            const pubCount = state.unreadCounts['public'] || 0;
+            if (pubBadge) {
+                pubBadge.textContent = pubCount > 99 ? '99+' : String(pubCount);
+                pubBadge.classList.toggle('hidden', pubCount <= 0);
+            }
+            renderGroupsLists();
+            renderUsersLists();
+        }
+
+        // Vahvistusmodaali
+        const confirmModal = document.getElementById('confirm-modal');
+        function openConfirmModal(title, message, okLabel, onConfirm) {
+            document.getElementById('confirm-title').textContent = title;
+            document.getElementById('confirm-message').textContent = message;
+            document.getElementById('confirm-ok-btn').textContent = okLabel || 'Vahvista';
+            state.pendingConfirmAction = onConfirm;
+            confirmModal.classList.remove('hidden');
+        }
+        document.getElementById('confirm-cancel-btn').addEventListener('click', () => {
+            state.pendingConfirmAction = null;
+            confirmModal.classList.add('hidden');
+        });
+        document.getElementById('confirm-ok-btn').addEventListener('click', async () => {
+            const fn = state.pendingConfirmAction;
+            state.pendingConfirmAction = null;
+            confirmModal.classList.add('hidden');
+            if (typeof fn === 'function') await fn();
+        });
+
+        // =====================================================================
+        // 3. LIVE-VERKKO (MQTT WEBSOCKET + LOCALSTORAGE + BROADCASTCHANNEL)
+        // =====================================================================
+        function getStoreMapByKind(kind) {
+            if (kind === 'accounts') return liveStore.accounts;
+            if (kind === 'public') return liveStore.publicMessages;
+            if (kind === 'groups') return liveStore.groups;
+            if (kind === 'dm') return liveStore.dmMessages;
+            if (kind === 'groupmsg') return liveStore.groupMessages;
+            if (kind === 'typing') return liveStore.typing;
+            return null;
+        }
+
+        function saveLocalCache() {
+            try {
+                const serialized = {
+                    accounts: Array.from(liveStore.accounts.entries()),
+                    publicMessages: Array.from(liveStore.publicMessages.entries()).slice(-200),
+                    groups: Array.from(liveStore.groups.entries()),
+                    dmMessages: Array.from(liveStore.dmMessages.entries()).slice(-300),
+                    groupMessages: Array.from(liveStore.groupMessages.entries()).slice(-300)
+                };
+                localStorage.setItem(LOCAL_CACHE_KEY, JSON.stringify(serialized));
+            } catch {}
+        }
+
+        function loadLocalCache() {
+            try {
+                const raw = localStorage.getItem(LOCAL_CACHE_KEY);
+                if (!raw) return;
+                const parsed = JSON.parse(raw);
+                if (Array.isArray(parsed.accounts)) parsed.accounts.forEach(([k, v]) => liveStore.accounts.set(k, v));
+                if (Array.isArray(parsed.publicMessages)) parsed.publicMessages.forEach(([k, v]) => liveStore.publicMessages.set(k, v));
+                if (Array.isArray(parsed.groups)) parsed.groups.forEach(([k, v]) => liveStore.groups.set(k, v));
+                if (Array.isArray(parsed.dmMessages)) parsed.dmMessages.forEach(([k, v]) => liveStore.dmMessages.set(k, v));
+                if (Array.isArray(parsed.groupMessages)) parsed.groupMessages.forEach(([k, v]) => liveStore.groupMessages.set(k, v));
+            } catch {}
+        }
+
+        function applyIncomingRecord(kind, id, dataOrNull) {
+            const map = getStoreMapByKind(kind);
+            if (!map || !id) return;
+            if (dataOrNull === null) {
+                map.delete(id);
+            } else {
+                map.set(id, dataOrNull);
+            }
+            if (kind !== 'typing') saveLocalCache();
+            syncStoreToUI(kind);
+        }
+
+        function publishLive(kind, id, dataOrNull) {
+            if (!kind || !id) return;
+            applyIncomingRecord(kind, id, dataOrNull);
+
+            // 1. Välitön synkronointi saman selaimen välilehtiin
+            if (broadcastChannel) {
+                try {
+                    broadcastChannel.postMessage({ kind, id, data: dataOrNull, senderDeviceId: DEVICE_ID });
+                } catch {}
+            }
+
+            // 2. Reaaliaikainen julkaisu kaikille muille laitteille MQTT-verkon kautta
+            if (mqttClient && isLiveConnected) {
+                try {
+                    const topic = `${TOPIC_PREFIX}${kind}/${id}`;
+                    const payload = dataOrNull === null ? '' : JSON.stringify(dataOrNull);
+                    const retain = kind !== 'typing';
+                    mqttClient.publish(topic, payload, { qos: 0, retain });
+                } catch (err) {
+                    console.warn('Live-julkaisuvirhe:', err);
+                }
+            }
+        }
+
+        if (broadcastChannel) {
+            broadcastChannel.onmessage = (e) => {
+                const msg = e.data;
+                if (!msg || msg.senderDeviceId === DEVICE_ID) return;
+                applyIncomingRecord(msg.kind, msg.id, msg.data);
+            };
+        }
+
+        function updateSyncStatusUI() {
+            const pcDot = document.getElementById('pc-sync-dot');
+            const pcLabel = document.getElementById('pc-sync-label');
+            const mobDot = document.getElementById('mobile-sync-dot');
+            const mobLabel = document.getElementById('mobile-sync-label');
+            const authDot = document.getElementById('auth-sync-dot');
+            const authLabel = document.getElementById('auth-sync-label');
+            const userCount = liveStore.accounts.size;
+
+            if (isLiveConnected) {
+                const labelText = `Live-verkko (${userCount} tiliä)`;
+                if (pcDot) pcDot.className = 'w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse';
+                if (pcLabel) pcLabel.textContent = labelText;
+                if (mobDot) mobDot.className = 'w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse';
+                if (mobLabel) mobLabel.textContent = 'Live';
+                if (authDot) authDot.className = 'w-2 h-2 rounded-full bg-emerald-400 animate-pulse';
+                if (authLabel) authLabel.textContent = `Live-verkko yhdistetty (${userCount} tiliä)`;
+            } else {
+                if (pcDot) pcDot.className = 'w-1.5 h-1.5 rounded-full bg-amber-400';
+                if (pcLabel) pcLabel.textContent = 'Yhdistetään...';
+                if (mobDot) mobDot.className = 'w-1.5 h-1.5 rounded-full bg-amber-400';
+                if (mobLabel) mobLabel.textContent = 'Yhdistää';
+                if (authDot) authDot.className = 'w-2 h-2 rounded-full bg-amber-400';
+                if (authLabel) authLabel.textContent = 'Yhdistetään Live-verkkoon...';
+            }
+        }
+
+        function connectLiveNetwork(brokerIdx = 0) {
+            if (typeof window.mqtt === 'undefined') {
+                isLiveConnected = false;
+                updateSyncStatusUI();
+                return;
+            }
+            if (mqttClient) {
+                try { mqttClient.end(true); } catch {}
+                mqttClient = null;
+            }
+
+            currentBrokerIndex = brokerIdx % MQTT_BROKERS.length;
+            const url = MQTT_BROKERS[currentBrokerIndex];
+            activeBrokerName = url.includes('emqx') ? 'EMQX Live' : 'HiveMQ Live';
+
+            let fellBack = false;
+            const fallbackTimer = setTimeout(() => {
+                if (!isLiveConnected && !fellBack) {
+                    fellBack = true;
+                    connectLiveNetwork(currentBrokerIndex + 1);
+                }
+            }, 6000);
+
+            try {
+                mqttClient = window.mqtt.connect(url, {
+                    clientId: 'kh_' + DEVICE_ID + '_' + Math.random().toString(36).slice(2, 6),
+                    clean: true,
+                    reconnectPeriod: 4000,
+                    connectTimeout: 5500
+                });
+
+                mqttClient.on('connect', () => {
+                    clearTimeout(fallbackTimer);
+                    isLiveConnected = true;
+                    updateSyncStatusUI();
+                    mqttClient.subscribe(`${TOPIC_PREFIX}#`, { qos: 0 });
+
+                    // Julkaise nykyinen paikallaolotila heti yhteyden auettua
+                    if (state.currentUser) updateUserPresence(true);
+
+                    // Merkitse alkulataus valmiiksi pienen viiveen jälkeen, jotta historia ei piippaa ilmoituksina
+                    setTimeout(() => {
+                        state.initialLoaded.public = true;
+                        state.initialLoaded.dm = true;
+                        state.initialLoaded.group = true;
+                    }, 1500);
+                });
+
+                mqttClient.on('message', (topic, messageBuffer) => {
+                    if (!topic.startsWith(TOPIC_PREFIX)) return;
+                    const rest = topic.slice(TOPIC_PREFIX.length);
+                    const slashIdx = rest.indexOf('/');
+                    if (slashIdx === -1) return;
+                    const kind = rest.slice(0, slashIdx);
+                    const id = rest.slice(slashIdx + 1);
+                    const str = messageBuffer ? messageBuffer.toString('utf8').trim() : '';
+
+                    if (!str) {
+                        applyIncomingRecord(kind, id, null);
+                        return;
+                    }
+                    try {
+                        const parsed = JSON.parse(str);
+                        applyIncomingRecord(kind, id, parsed);
+                    } catch {}
+                });
+
+                mqttClient.on('close', () => {
+                    isLiveConnected = false;
+                    updateSyncStatusUI();
+                });
+
+                mqttClient.on('error', () => {
+                    isLiveConnected = false;
+                    updateSyncStatusUI();
+                });
+            } catch (err) {
+                console.warn('MQTT-yhteysvirhe:', err);
+            }
+        }
+
+        function syncStoreToUI(kind) {
+            if (kind === 'accounts') {
+                state.accountsCache = Array.from(liveStore.accounts.values());
+                updateSyncStatusUI();
+                renderUsersLists();
+                refreshActiveDmHeader();
+            } else if (kind === 'public') {
+                const sorted = Array.from(liveStore.publicMessages.values()).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+                if (state.initialLoaded.public && state.currentUser) {
+                    const myKey = getUsernameKey(state.currentUser.username);
+                    sorted.forEach(m => {
+                        const key = `pub_${m.id}`;
+                        if (!state.seenMessageIds.has(key)) {
+                            state.seenMessageIds.add(key);
+                            if (getUsernameKey(m.username) !== myKey) {
+                                triggerIncomingNotification({
+                                    title: `Päächat • ${m.username}`,
+                                    body: m.text,
+                                    channelKey: 'public',
+                                    onClick: () => switchChannel('public')
+                                });
+                            }
+                        }
+                    });
+                } else {
+                    sorted.forEach(m => state.seenMessageIds.add(`pub_${m.id}`));
+                }
+                state.publicMessagesCache = sorted;
+                renderPublicMessages();
+            } else if (kind === 'groups') {
+                if (!state.currentUser) return;
+                const myKey = getUsernameKey(state.currentUser.username);
+                state.groupsCache = Array.from(liveStore.groups.values())
+                    .filter(g => Array.isArray(g.members) && g.members.some(m => getUsernameKey(m) === myKey))
+                    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+                renderGroupsLists();
+                // Päivitä avoimen ryhmän otsikko, jos joku muu muokkasi sitä
+                if (state.activeChannel === 'group' && state.activeRoomId) {
+                    const updatedGrp = liveStore.groups.get(state.activeRoomId);
+                    if (updatedGrp) {
+                        state.activeRoomTarget = updatedGrp;
+                        const av = document.getElementById('room-avatar');
+                        av.textContent = getInitials(updatedGrp.name);
+                        av.style.backgroundColor = getAvatarColor(updatedGrp.name);
+                        document.getElementById('room-title').textContent = updatedGrp.name;
+                        document.getElementById('room-subtitle').textContent = `Ryhmä • ${(updatedGrp.members || []).join(', ')}`;
+                    } else {
+                        switchChannel(state.deviceMode === 'mobile' ? 'groups-list' : 'public');
+                    }
+                }
+            } else if (kind === 'dm') {
+                if (!state.currentUser) return;
+                const myKey = getUsernameKey(state.currentUser.username);
+                const myDms = Array.from(liveStore.dmMessages.values())
+                    .map(m => ({ ...m, roomId: m.roomId || getDmRoomId(m.from || '', m.to || '') }))
+                    .filter(m =>
+                        getUsernameKey(m.from) === myKey ||
+                        getUsernameKey(m.to) === myKey ||
+                        (m.roomId && m.roomId.split('__').includes(myKey))
+                    )
+                    .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+
+                myDms.forEach(m => {
+                    const isForMe = getUsernameKey(m.to) === myKey && getUsernameKey(m.from) !== myKey;
+                    if (isForMe) {
+                        const isOpenNow = state.activeChannel === 'dm' && state.activeRoomId === m.roomId && !document.hidden;
+                        if (!m.deliveredAt || (isOpenNow && !m.readAt)) {
+                            acknowledgeDmReceipt(m, isOpenNow);
+                        }
+                    }
+                });
+
+                if (state.initialLoaded.dm) {
+                    myDms.forEach(m => {
+                        const key = `dm_${m.id}`;
+                        if (!state.seenMessageIds.has(key)) {
+                            state.seenMessageIds.add(key);
+                            const fromOtherUser = getUsernameKey(m.from) !== myKey;
+                            const fromMyOtherDevice = getUsernameKey(m.from) === myKey && m.senderDeviceId && m.senderDeviceId !== DEVICE_ID;
+                            if (fromOtherUser || fromMyOtherDevice) {
+                                const targetName = fromOtherUser ? m.from : m.to;
+                                triggerIncomingNotification({
+                                    title: fromOtherUser ? `Yksityisviesti • ${m.from}` : `Toinen laitteesi • ${m.from}`,
+                                    body: m.text,
+                                    channelKey: `dm:${m.roomId}`,
+                                    onClick: () => switchChannel('dm', m.roomId, targetName)
+                                });
+                            }
+                        }
+                    });
+                } else {
+                    myDms.forEach(m => state.seenMessageIds.add(`dm_${m.id}`));
+                }
+
+                state.dmMessagesCache = myDms;
+                renderUsersLists();
+                if (state.activeChannel === 'dm') renderRoomMessages();
+            } else if (kind === 'groupmsg') {
+                if (!state.currentUser) return;
+                const myKey = getUsernameKey(state.currentUser.username);
+                const sorted = Array.from(liveStore.groupMessages.values()).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+
+                if (state.initialLoaded.group) {
+                    sorted.forEach(m => {
+                        const key = `grp_${m.id}`;
+                        if (!state.seenMessageIds.has(key)) {
+                            state.seenMessageIds.add(key);
+                            const grp = state.groupsCache.find(g => g.id === m.groupId);
+                            const fromOtherUser = getUsernameKey(m.username) !== myKey;
+                            const fromOtherDevice = m.senderDeviceId && m.senderDeviceId !== DEVICE_ID;
+                            if (grp && (fromOtherUser || fromOtherDevice)) {
+                                triggerIncomingNotification({
+                                    title: `${grp.name} • ${m.username}`,
+                                    body: m.text,
+                                    channelKey: `group:${grp.id}`,
+                                    onClick: () => switchChannel('group', grp.id, grp)
+                                });
+                            }
+                        }
+                    });
+                } else {
+                    sorted.forEach(m => state.seenMessageIds.add(`grp_${m.id}`));
+                }
+
+                state.groupMessagesCache = sorted;
+                if (state.activeChannel === 'group') renderRoomMessages();
+            } else if (kind === 'typing') {
+                state.typingCache = Array.from(liveStore.typing.values());
+                renderRoomTypingIndicator();
+            }
+        }
+
+        // Lataa välimuisti ja avaa Live-verkko heti sivun latautuessa
+        loadLocalCache();
+        updateSyncStatusUI();
+        connectLiveNetwork(0);
+
+        // =====================================================================
+        // 4. LIVE-VERKON TILAMODAALI
+        // =====================================================================
+        const cloudInfoModal = document.getElementById('cloud-info-modal');
+        function openCloudInfoModal() {
+            const body = document.getElementById('cloud-info-body');
+            const userCount = liveStore.accounts.size;
+            if (isLiveConnected) {
+                body.innerHTML = `
+                    <div class="rounded-2xl bg-emerald-500/15 border border-emerald-500/30 p-4 text-emerald-200 space-y-1.5">
+                        <p class="font-bold text-emerald-300">✅ Live-verkko on yhdistetty (${escapeHtml(activeBrokerName)})</p>
+                        <p class="text-xs leading-relaxed">Verkossa on <strong>${userCount} rekisteröityä tiliä</strong>. Viestit, ryhmät ja profiilimuutokset päivittyvät reaaliajassa eri laitteiden välillä automaattisesti ilman erillisiä asetuksia.</p>
+                    </div>
+                `;
+            } else {
+                body.innerHTML = `
+                    <div class="rounded-2xl bg-amber-500/15 border border-amber-500/30 p-4 text-amber-200 space-y-1.5">
+                        <p class="font-bold text-amber-300">⏳ Yhdistetään Live-verkkoon...</p>
+                        <p class="text-xs leading-relaxed">Jos yhteys ei avaudu heti, klikkaa <strong>Yhdistä uudelleen</strong> -painiketta alta.</p>
+                    </div>
+                `;
+            }
+            cloudInfoModal.classList.remove('hidden');
+        }
+
+        document.getElementById('pc-sync-status-btn').addEventListener('click', openCloudInfoModal);
+        document.getElementById('mobile-sync-status-btn').addEventListener('click', openCloudInfoModal);
+        document.getElementById('auth-open-setup-btn').addEventListener('click', openCloudInfoModal);
+        document.getElementById('cloud-info-close').addEventListener('click', () => cloudInfoModal.classList.add('hidden'));
+        document.getElementById('cloud-info-ok').addEventListener('click', () => cloudInfoModal.classList.add('hidden'));
+        cloudInfoModal.addEventListener('click', (e) => { if (e.target === cloudInfoModal) cloudInfoModal.classList.add('hidden'); });
+
+        document.getElementById('reconnect-live-btn').addEventListener('click', () => {
+            connectLiveNetwork(currentBrokerIndex + 1);
+            showToast('Yhdistetään Live-verkkoon uudelleen...', 'info');
+            setTimeout(openCloudInfoModal, 800);
+        });
+
+        document.getElementById('copy-site-link-btn').addEventListener('click', () => {
+            copyTextToClipboard(window.location.href, 'Sivuston linkki kopioitu leikepöydälle!');
+        });
+
+        // =====================================================================
+        // 5. VAIHE 1–3: LUKITUSRUUTU, LAITEVALINTA & KIRJAUTUMINEN
+        // =====================================================================
+        document.getElementById('gate-form').addEventListener('submit', (e) => {
+            e.preventDefault();
+            const val = document.getElementById('gate-password').value.trim();
+            const errEl = document.getElementById('gate-error');
+            if (val === SITE_ACCESS_CODE) {
+                errEl.classList.add('hidden');
+                showView('view-device');
+            } else {
+                errEl.textContent = 'Väärä pääsykoodi! Yritä uudelleen.';
+                errEl.classList.remove('hidden');
+            }
+        });
+
+        function applyDeviceMode(mode) {
+            state.deviceMode = mode === 'mobile' ? 'mobile' : 'pc';
+            const badge = document.getElementById('auth-device-badge');
+            if (badge) badge.textContent = state.deviceMode === 'mobile' ? 'Mobiiliversio' : 'PC-versio';
+
+            const pcSidebar = document.getElementById('pc-sidebar');
+            const mobHeader = document.getElementById('mobile-header');
+            const mobNav = document.getElementById('mobile-bottom-nav');
+            const appShell = document.getElementById('app-shell');
+
+            if (state.deviceMode === 'mobile') {
+                pcSidebar.classList.add('hidden');
+                mobHeader.classList.remove('hidden');
+                mobNav.classList.remove('hidden');
+                appShell.classList.remove('max-w-6xl');
+                appShell.classList.add('max-w-md');
+            } else {
+                pcSidebar.classList.remove('hidden');
+                mobHeader.classList.add('hidden');
+                mobNav.classList.add('hidden');
+                appShell.classList.remove('max-w-md');
+                appShell.classList.add('max-w-6xl');
+                if (state.activeChannel === 'dm-list' || state.activeChannel === 'groups-list') {
+                    switchChannel('public');
+                }
+            }
+            if (state.currentUser) updateUserPresence(true);
+        }
+
+        document.getElementById('choose-pc-btn').addEventListener('click', () => {
+            applyDeviceMode('pc');
+            showView('view-auth');
+        });
+        document.getElementById('choose-mobile-btn').addEventListener('click', () => {
+            applyDeviceMode('mobile');
+            showView('view-auth');
+        });
+        document.getElementById('back-to-device-btn').addEventListener('click', () => showView('view-device'));
+        document.getElementById('switch-to-mobile-btn').addEventListener('click', () => {
+            applyDeviceMode('mobile');
+            showToast('Vaihdettu mobiiliversioon', 'info');
+        });
+        document.getElementById('switch-to-pc-btn').addEventListener('click', () => {
+            applyDeviceMode('pc');
+            showToast('Vaihdettu PC-versioon', 'info');
+        });
+
+        // Kirjautumisvälilehdet
+        const tabLoginBtn = document.getElementById('tab-login');
+        const tabRegisterBtn = document.getElementById('tab-register');
+        const authSubmitBtn = document.getElementById('auth-submit-btn');
+        const authErrorEl = document.getElementById('auth-error');
+
+        function setAuthTab(tab) {
+            state.authTab = tab;
+            authErrorEl.classList.add('hidden');
+            if (tab === 'login') {
+                tabLoginBtn.className = 'py-2.5 rounded-xl text-xs font-semibold bg-indigo-600 text-white shadow transition';
+                tabRegisterBtn.className = 'py-2.5 rounded-xl text-xs font-semibold text-slate-400 hover:text-white transition';
+                authSubmitBtn.textContent = 'Kirjaudu sisään';
+            } else {
+                tabRegisterBtn.className = 'py-2.5 rounded-xl text-xs font-semibold bg-indigo-600 text-white shadow transition';
+                tabLoginBtn.className = 'py-2.5 rounded-xl text-xs font-semibold text-slate-400 hover:text-white transition';
+                authSubmitBtn.textContent = 'Luo tili ja jatka';
+            }
+        }
+        tabLoginBtn.addEventListener('click', () => setAuthTab('login'));
+        tabRegisterBtn.addEventListener('click', () => setAuthTab('register'));
+
+        document.getElementById('auth-form').addEventListener('submit', (e) => {
+            e.preventDefault();
+            authErrorEl.classList.add('hidden');
+
+            const username = document.getElementById('auth-username').value.trim();
+            const password = document.getElementById('auth-password').value;
+
+            if (username.length < 2) {
+                authErrorEl.textContent = 'Käyttäjänimen tulee olla vähintään 2 merkkiä pitkä.';
+                authErrorEl.classList.remove('hidden');
+                return;
+            }
+            if (password.length < 4) {
+                authErrorEl.textContent = 'Salasanan täytyy olla vähintään 4 merkkiä pitkä!';
+                authErrorEl.classList.remove('hidden');
+                return;
+            }
+
+            const userKey = getUsernameKey(username);
+            const passHash = hashPassword(password);
+            const existingAccount = liveStore.accounts.get(userKey) || null;
+
+            if (state.authTab === 'register') {
+                if (existingAccount) {
+                    authErrorEl.textContent = 'Tämä käyttäjänimi on jo varattu. Valitse toinen tai kirjaudu sisään.';
+                    authErrorEl.classList.remove('hidden');
+                    return;
+                }
+                const newAccount = {
+                    username,
+                    userKey,
+                    passwordHash: passHash,
+                    color: getAvatarColor(username),
+                    online: true,
+                    deviceMode: state.deviceMode,
+                    lastSeen: Date.now(),
+                    createdAt: Date.now()
+                };
+                publishLive('accounts', userKey, newAccount);
+                showToast(`Tervetuloa, ${username}! Tilisi on luotu.`, 'success');
+                enterApp({ username, accountKey: userKey, color: newAccount.color });
+            } else {
+                if (!existingAccount) {
+                    authErrorEl.textContent = 'Käyttäjää ei löytynyt. Luo ensin uusi tili!';
+                    authErrorEl.classList.remove('hidden');
+                    return;
+                }
+                if (existingAccount.passwordHash !== passHash) {
+                    authErrorEl.textContent = 'Väärä salasana. Yritä uudelleen.';
+                    authErrorEl.classList.remove('hidden');
+                    return;
+                }
+                const updatedAccount = {
+                    ...existingAccount,
+                    online: true,
+                    lastSeen: Date.now(),
+                    deviceMode: state.deviceMode
+                };
+                publishLive('accounts', userKey, updatedAccount);
+                showToast(`Tervetuloa takaisin, ${updatedAccount.username}!`, 'success');
+                enterApp({ username: updatedAccount.username, accountKey: userKey, color: updatedAccount.color || getAvatarColor(updatedAccount.username) });
+            }
+        });
+
+        // =====================================================================
+        // 6. PAIKALLAOLOTILA, SISÄÄNPÄÄSY & ULOSKIRJAUTUMINEN
+        // =====================================================================
+        function updateUserPresence(online = true) {
+            if (!state.currentUser) return;
+            const userKey = state.currentUser.accountKey || getUsernameKey(state.currentUser.username);
+            const prev = liveStore.accounts.get(userKey) || {
+                username: state.currentUser.username,
+                userKey,
+                color: state.currentUser.color
+            };
+            const updated = {
+                ...prev,
+                username: state.currentUser.username,
+                color: state.currentUser.color,
+                online,
+                lastSeen: Date.now(),
+                deviceMode: state.deviceMode
+            };
+            publishLive('accounts', userKey, updated);
+        }
+
+        function enterApp(user) {
+            state.currentUser = user;
+            document.getElementById('pc-user-name').textContent = user.username;
+            const avatarEl = document.getElementById('pc-user-avatar');
+            avatarEl.textContent = getInitials(user.username);
+            avatarEl.style.backgroundColor = user.color;
+            updateNotificationButtonsUI();
+
+            state.aiHistory = [
+                {
+                    role: 'model',
+                    text: `Moi ${user.username}! Olen yksityinen AI-avustajasi. Kaikki viestimme täällä pysyvät vain sinun ja minun välisinä, eivätkä ne koskaan näy Päächatissa. Miten voin auttaa?`,
+                    isGreeting: true
+                }
+            ];
+            renderAiMessages();
+
+            applyDeviceMode(state.deviceMode);
+            showView('view-app');
+            switchChannel('public');
+
+            // Synkronoi nykyinen muisti käyttöliittymään
+            syncStoreToUI('accounts');
+            syncStoreToUI('public');
+            syncStoreToUI('groups');
+            syncStoreToUI('dm');
+            syncStoreToUI('groupmsg');
+            state.initialLoaded = { public: true, dm: true, group: true };
+
+            if (typingRefreshInterval) clearInterval(typingRefreshInterval);
+            typingRefreshInterval = setInterval(renderRoomTypingIndicator, 2000);
+
+            updateUserPresence(true);
+            if (presenceInterval) clearInterval(presenceInterval);
+            presenceInterval = setInterval(() => updateUserPresence(true), 25000);
+        }
+
+        function logoutUser() {
+            updateUserPresence(false);
+            if (presenceInterval) clearInterval(presenceInterval);
+            if (typingRefreshInterval) clearInterval(typingRefreshInterval);
+            state.currentUser = null;
+            state.unreadCounts = {};
+            state.initialLoaded = { public: false, dm: false, group: false };
+            document.getElementById('auth-password').value = '';
+            showView('view-auth');
+            showToast('Kirjauduit ulos.', 'info');
+        }
+
+        document.getElementById('pc-logout-btn').addEventListener('click', logoutUser);
+        document.getElementById('mobile-logout-btn').addEventListener('click', logoutUser);
+        document.getElementById('pc-notif-btn').addEventListener('click', toggleNotifications);
+        document.getElementById('mobile-notif-btn').addEventListener('click', toggleNotifications);
+
+        window.addEventListener('beforeunload', () => {
+            if (state.currentUser) updateUserPresence(false);
+        });
+
+        // =====================================================================
+        // 7. KANAVAN VAIHTO & NAVIGOINTI
+        // =====================================================================
+        function switchChannel(channel, roomId = null, roomTarget = null) {
+            state.activeChannel = channel;
+            state.activeRoomId = roomId;
+            state.activeRoomTarget = roomTarget;
+            state.editingRoomMsgId = null;
+
+            const panels = ['panel-public', 'panel-ai', 'panel-room', 'panel-mobile-groups', 'panel-mobile-dm'];
+            panels.forEach(id => document.getElementById(id).classList.add('hidden'));
+
+            if (channel === 'public') {
+                document.getElementById('panel-public').classList.remove('hidden');
+                state.unreadCounts['public'] = 0;
+            } else if (channel === 'ai') {
+                document.getElementById('panel-ai').classList.remove('hidden');
+            } else if (channel === 'groups-list') {
+                document.getElementById('panel-mobile-groups').classList.remove('hidden');
+            } else if (channel === 'dm-list') {
+                document.getElementById('panel-mobile-dm').classList.remove('hidden');
+            } else if (channel === 'group' || channel === 'dm') {
+                document.getElementById('panel-room').classList.remove('hidden');
+                const backBtn = document.getElementById('room-back-btn');
+                backBtn.classList.toggle('hidden', state.deviceMode !== 'mobile');
+                const editGroupBtn = document.getElementById('room-edit-group-btn');
+                editGroupBtn.classList.toggle('hidden', channel !== 'group');
+
+                if (channel === 'group' && roomTarget) {
+                    state.unreadCounts[`group:${roomId}`] = 0;
+                    const av = document.getElementById('room-avatar');
+                    av.textContent = getInitials(roomTarget.name);
+                    av.style.backgroundColor = getAvatarColor(roomTarget.name);
+                    document.getElementById('room-title').textContent = roomTarget.name;
+                    document.getElementById('room-subtitle').textContent = `Ryhmä • ${(roomTarget.members || []).join(', ')}`;
+                } else if (channel === 'dm' && roomTarget) {
+                    state.unreadCounts[`dm:${roomId}`] = 0;
+                    refreshActiveDmHeader();
+                    const myKey = getUsernameKey(state.currentUser?.username);
+                    state.dmMessagesCache
+                        .filter(m => m.roomId === roomId && getUsernameKey(m.to) === myKey && !m.readAt)
+                        .forEach(m => acknowledgeDmReceipt(m, true));
+                }
+                renderRoomMessages();
+                renderRoomTypingIndicator();
+            }
+
+            const pcPub = document.getElementById('pc-nav-public');
+            const pcAi = document.getElementById('pc-nav-ai');
+            pcPub.className = channel === 'public'
+                ? 'w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-2xl bg-slate-800/80 text-white border border-slate-700/60 transition'
+                : 'w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-2xl hover:bg-slate-800/60 text-slate-300 border border-transparent transition';
+            pcAi.className = channel === 'ai'
+                ? 'w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-2xl bg-purple-900/40 text-white border border-purple-500/40 transition'
+                : 'w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-2xl hover:bg-slate-800/60 text-slate-300 border border-transparent transition';
+
+            const mobTabs = {
+                'mob-tab-public': channel === 'public',
+                'mob-tab-dm': channel === 'dm-list' || channel === 'dm',
+                'mob-tab-groups': channel === 'groups-list' || channel === 'group',
+                'mob-tab-ai': channel === 'ai'
+            };
+            Object.entries(mobTabs).forEach(([id, active]) => {
+                const el = document.getElementById(id);
+                if (el) el.className = `flex flex-col items-center gap-1 py-1.5 rounded-xl ${active ? 'text-indigo-400' : 'text-slate-400'}`;
+            });
+
+            updateUnreadBadgesUI();
+        }
+
+        function refreshActiveDmHeader() {
+            if (state.activeChannel !== 'dm' || !state.activeRoomTarget || !state.currentUser) return;
+            const targetName = state.activeRoomTarget;
+            const targetKey = getUsernameKey(targetName);
+            const isSelf = targetKey === getUsernameKey(state.currentUser.username);
+            const acc = liveStore.accounts.get(targetKey);
+            const av = document.getElementById('room-avatar');
+            av.textContent = getInitials(targetName);
+            av.style.backgroundColor = acc?.color || getAvatarColor(targetName);
+            document.getElementById('room-title').textContent = isSelf ? `${targetName} (Omat laitteet)` : targetName;
+
+            if (isSelf) {
+                document.getElementById('room-subtitle').textContent = 'Lähetä viestejä omien laitteidesi välillä';
+            } else if (acc && acc.online && (Date.now() - (acc.lastSeen || 0) < 60000)) {
+                document.getElementById('room-subtitle').textContent = `Paikalla nyt (${acc.deviceMode === 'mobile' ? 'Mobiili' : 'PC'})`;
+            } else if (acc && acc.lastSeen) {
+                document.getElementById('room-subtitle').textContent = `Viimeksi paikalla klo ${formatTime(acc.lastSeen)}`;
+            } else {
+                document.getElementById('room-subtitle').textContent = 'Yksityisviesti';
+            }
+        }
+
+        document.getElementById('pc-nav-public').addEventListener('click', () => switchChannel('public'));
+        document.getElementById('pc-nav-ai').addEventListener('click', () => switchChannel('ai'));
+        document.getElementById('mob-tab-public').addEventListener('click', () => switchChannel('public'));
+        document.getElementById('mob-tab-dm').addEventListener('click', () => switchChannel('dm-list'));
+        document.getElementById('mob-tab-groups').addEventListener('click', () => switchChannel('groups-list'));
+        document.getElementById('mob-tab-ai').addEventListener('click', () => switchChannel('ai'));
+        document.getElementById('room-back-btn').addEventListener('click', () => {
+            switchChannel(state.activeChannel === 'group' ? 'groups-list' : 'dm-list');
+        });
+
+        // =====================================================================
+        // 8. JULKINEN PÄÄCHAT (LÄHETYS, MUOKKAUS, POISTO)
+        // =====================================================================
+        function renderPublicMessages() {
+            const container = document.getElementById('public-messages');
+            if (!container) return;
+            const msgs = state.publicMessagesCache;
+
+            if (!msgs.length) {
+                container.innerHTML = `
+                    <div class="h-full flex flex-col items-center justify-center text-center py-12 text-slate-400">
+                        <div class="w-14 h-14 rounded-2xl bg-slate-800/80 flex items-center justify-center text-2xl font-bold text-indigo-400 mb-3">#</div>
+                        <p class="font-bold text-white">Päächat on vielä hiljainen</p>
+                        <p class="text-xs text-slate-400 mt-1">Lähetä ensimmäinen viesti kaikille käyttäjille!</p>
+                    </div>
+                `;
+                return;
+            }
+
+            const myKey = getUsernameKey(state.currentUser?.username);
+            container.innerHTML = msgs.map(m => {
+                const isMine = getUsernameKey(m.username) === myKey;
+                const isEditing = state.editingPublicId === m.id;
+                const editedTag = m.edited ? '<span class="text-[10px] opacity-60 ml-1">(muokattu)</span>' : '';
+
+                if (isEditing) {
+                    return `
+                        <div class="flex ${isMine ? 'justify-end' : 'justify-start'}">
+                            <div class="max-w-[85%] sm:max-w-[70%] w-full rounded-2xl bg-slate-800 border border-indigo-500/50 p-3 space-y-2">
+                                <input type="text" id="edit-pub-input-${m.id}" value="${escapeHtml(m.text)}" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-sm text-white focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+                                <div class="flex justify-end gap-2">
+                                    <button data-pub-action="cancel" data-id="${m.id}" class="px-3 py-1 rounded-lg bg-slate-700 text-xs text-slate-200">Peruuta</button>
+                                    <button data-pub-action="save" data-id="${m.id}" class="px-3 py-1 rounded-lg bg-indigo-600 text-xs font-semibold text-white">Tallenna</button>
+                                </div>
+                            </div>
+                        </div>
+                    `;
+                }
+
+                return `
+                    <div class="group flex items-end gap-2.5 ${isMine ? 'justify-end' : 'justify-start'}">
+                        ${!isMine ? `<div class="w-8 h-8 rounded-full flex items-center justify-center text-[11px] font-bold text-white shrink-0" style="background:${escapeHtml(m.color || getAvatarColor(m.username))}">${escapeHtml(getInitials(m.username))}</div>` : ''}
+                        <div class="max-w-[82%] sm:max-w-[70%] rounded-2xl px-4 py-2.5 ${isMine ? 'bg-gradient-to-br from-indigo-600 to-purple-600 text-white rounded-br-md' : 'bg-slate-800/90 text-slate-100 border border-slate-700/60 rounded-bl-md'}">
+                            <div class="flex items-center justify-between gap-3 mb-0.5">
+                                <span class="text-[11px] font-bold ${isMine ? 'text-indigo-100' : 'text-cyan-300'}">${escapeHtml(m.username)}</span>
+                                <span class="text-[10px] opacity-65">${formatTime(m.createdAt)}</span>
+                            </div>
+                            <p class="text-sm whitespace-pre-wrap break-words leading-relaxed">${escapeHtml(m.text)}${editedTag}</p>
+                            ${isMine ? `
+                                <div class="flex items-center justify-end gap-2 mt-1.5 opacity-75 group-hover:opacity-100 text-[11px]">
+                                    <button data-pub-action="edit" data-id="${m.id}" class="hover:underline text-indigo-100">Muokkaa</button>
+                                    <button data-pub-action="delete" data-id="${m.id}" class="hover:underline text-rose-200">Poista</button>
+                                </div>
+                            ` : ''}
+                        </div>
+                    </div>
+                `;
+            }).join('');
+            container.scrollTop = container.scrollHeight;
+        }
+
+        document.getElementById('public-form').addEventListener('submit', (e) => {
+            e.preventDefault();
+            if (!state.currentUser) return;
+            const input = document.getElementById('public-input');
+            const text = input.value.trim();
+            if (!text) return;
+            input.value = '';
+
+            const msgId = makeUniqueId('pub');
+            const payload = {
+                id: msgId,
+                username: state.currentUser.username,
+                color: state.currentUser.color,
+                text,
+                senderDeviceId: DEVICE_ID,
+                createdAt: Date.now()
+            };
+            state.seenMessageIds.add(`pub_${msgId}`);
+            publishLive('public', msgId, payload);
+        });
+
+        document.getElementById('public-messages').addEventListener('click', (e) => {
+            const btn = e.target.closest('button[data-pub-action]');
+            if (!btn) return;
+            const action = btn.dataset.pubAction;
+            const id = btn.dataset.id;
+
+            if (action === 'edit') {
+                state.editingPublicId = id;
+                renderPublicMessages();
+            } else if (action === 'cancel') {
+                state.editingPublicId = null;
+                renderPublicMessages();
+            } else if (action === 'save') {
+                const inp = document.getElementById(`edit-pub-input-${id}`);
+                const newText = inp ? inp.value.trim() : '';
+                if (!newText) return;
+                state.editingPublicId = null;
+                const prev = liveStore.publicMessages.get(id);
+                if (prev) {
+                    publishLive('public', id, { ...prev, text: newText, edited: true });
+                    showToast('Viestiä muokattu.', 'success');
+                }
+            } else if (action === 'delete') {
+                openConfirmModal('Poista viesti?', 'Haluatko varmasti poistaa tämän viestin Päächatista?', 'Poista', () => {
+                    publishLive('public', id, null);
+                    showToast('Viesti poistettu.', 'info');
+                });
+            }
+        });
+
+        // =====================================================================
+        // 9. KÄYTTÄJÄT, RYHMÄT & YKSITYISVIESTIT (WHATSAPP-TYYLINEN)
+        // =====================================================================
+        function acknowledgeDmReceipt(msg, markRead = false) {
+            if (!msg || !msg.id) return;
+            const now = Date.now();
+            const updates = {};
+            if (!msg.deliveredAt) updates.deliveredAt = now;
+            if (markRead && !msg.readAt) updates.readAt = now;
+            if (Object.keys(updates).length === 0) return;
+            publishLive('dm', msg.id, { ...msg, ...updates });
+        }
+
+        function emitTypingStatus() {
+            if (!state.currentUser || !state.activeRoomId) return;
+            const now = Date.now();
+            if (now - lastTypingSentAt < 1800) return;
+            lastTypingSentAt = now;
+            const myKey = getUsernameKey(state.currentUser.username);
+            const docId = `${state.activeRoomId}_${myKey}`;
+            publishLive('typing', docId, {
+                roomId: state.activeRoomId,
+                username: state.currentUser.username,
+                userKey: myKey,
+                deviceId: DEVICE_ID,
+                expiresAt: now + 4000
+            });
+        }
+
+        function renderRoomTypingIndicator() {
+            const el = document.getElementById('room-typing-indicator');
+            if (!el || !state.activeRoomId || !state.currentUser) return;
+            const now = Date.now();
+            const myKey = getUsernameKey(state.currentUser.username);
+            const activeTypers = state.typingCache.filter(t =>
+                t.roomId === state.activeRoomId &&
+                (t.expiresAt || 0) > now &&
+                (t.userKey !== myKey || t.deviceId !== DEVICE_ID)
+            );
+            if (activeTypers.length > 0) {
+                const names = [...new Set(activeTypers.map(t => t.username))].join(', ');
+                el.textContent = `${names} kirjoittaa...`;
+                el.classList.remove('hidden');
+            } else {
+                el.classList.add('hidden');
+            }
+        }
+
+        function renderGroupsLists() {
+            const pcList = document.getElementById('pc-groups-list');
+            const mobList = document.getElementById('mobile-groups-list');
+            if (!pcList || !mobList) return;
+
+            if (!state.groupsCache.length) {
+                pcList.innerHTML = '<p class="px-2 text-xs text-slate-500">Ei vielä ryhmiä</p>';
+                mobList.innerHTML = '<p class="text-sm text-slate-400 text-center py-8">Et ole vielä ryhmissä. Luo ensimmäinen ryhmä yllä olevasta painikkeesta!</p>';
+                return;
+            }
+
+            const buildHtml = (isMobile) => state.groupsCache.map(g => {
+                const unread = state.unreadCounts[`group:${g.id}`] || 0;
+                const active = state.activeChannel === 'group' && state.activeRoomId === g.id;
+                return `
+                    <button data-open-group="${escapeHtml(g.id)}" type="button" class="w-full flex items-center justify-between gap-2.5 ${isMobile ? 'p-3.5 bg-slate-900/80 border border-slate-800' : 'px-2.5 py-2'} rounded-2xl ${active ? 'bg-indigo-600/25 border border-indigo-500/40 text-white' : 'hover:bg-slate-800/60 text-slate-300'} transition text-left">
+                        <div class="flex items-center gap-2.5 min-w-0">
+                            <div class="w-8 h-8 rounded-xl flex items-center justify-center text-xs font-bold text-white shrink-0" style="background:${escapeHtml(getAvatarColor(g.name))}">${escapeHtml(getInitials(g.name))}</div>
+                            <div class="min-w-0">
+                                <p class="text-xs font-bold text-white truncate">${escapeHtml(g.name)}</p>
+                                <p class="text-[11px] text-slate-400 truncate">${(g.members || []).length} jäsentä</p>
+                            </div>
+                        </div>
+                        ${unread > 0 ? `<span class="px-2 py-0.5 rounded-full bg-rose-500 text-[10px] font-bold text-white">${unread}</span>` : ''}
+                    </button>
+                `;
+            }).join('');
+
+            pcList.innerHTML = buildHtml(false);
+            mobList.innerHTML = buildHtml(true);
+        }
+
+        function renderUsersLists() {
+            if (!state.currentUser) return;
+            const pcList = document.getElementById('pc-users-list');
+            const mobList = document.getElementById('mobile-users-list');
+            if (!pcList || !mobList) return;
+
+            const myName = state.currentUser.username;
+            const myKey = getUsernameKey(myName);
+            const q = state.dmSearchQuery.trim().toLowerCase();
+
+            const contactsMap = new Map();
+            contactsMap.set(myKey, {
+                username: myName,
+                userKey: myKey,
+                color: state.currentUser.color,
+                online: true,
+                isSelf: true,
+                lastSeen: Date.now()
+            });
+
+            state.accountsCache.forEach(acc => {
+                const key = getUsernameKey(acc.username);
+                if (!key) return;
+                if (key === myKey) {
+                    contactsMap.set(key, { ...acc, isSelf: true, online: true });
+                } else {
+                    contactsMap.set(key, { ...acc, userKey: key, isSelf: false });
+                }
+            });
+
+            state.dmMessagesCache.forEach(m => {
+                const otherName = getUsernameKey(m.from) === myKey ? m.to : m.from;
+                const otherKey = getUsernameKey(otherName);
+                if (otherKey && !contactsMap.has(otherKey)) {
+                    contactsMap.set(otherKey, {
+                        username: otherName,
+                        userKey: otherKey,
+                        color: getAvatarColor(otherName),
+                        online: false,
+                        isSelf: otherKey === myKey
+                    });
+                }
+            });
+
+            let contacts = Array.from(contactsMap.values()).map(c => {
+                const roomId = getDmRoomId(myName, c.username);
+                const roomMsgs = state.dmMessagesCache.filter(m => m.roomId === roomId);
+                const lastMsg = roomMsgs.length ? roomMsgs[roomMsgs.length - 1] : null;
+                return { ...c, roomId, lastMsg };
+            });
+
+            if (q) {
+                contacts = contacts.filter(c => c.username.toLowerCase().includes(q));
+            }
+
+            contacts.sort((a, b) => {
+                const ta = a.lastMsg?.createdAt || 0;
+                const tb = b.lastMsg?.createdAt || 0;
+                if (tb !== ta) return tb - ta;
+                if (a.isSelf !== b.isSelf) return a.isSelf ? -1 : 1;
+                return a.username.localeCompare(b.username, 'fi');
+            });
+
+            const buildHtml = (isMobile) => contacts.map(c => {
+                const unread = state.unreadCounts[`dm:${c.roomId}`] || 0;
+                const active = state.activeChannel === 'dm' && state.activeRoomId === c.roomId;
+                const isOnline = c.isSelf || (c.online && (Date.now() - (c.lastSeen || 0) < 60000));
+                const preview = c.lastMsg ? c.lastMsg.text : (c.isSelf ? 'Omat laitteet' : 'Aloita keskustelu');
+                const timeStr = c.lastMsg ? formatTime(c.lastMsg.createdAt) : '';
+
+                return `
+                    <button data-open-dm="${escapeHtml(c.username)}" data-room-id="${escapeHtml(c.roomId)}" type="button" class="w-full flex items-center justify-between gap-2.5 ${isMobile ? 'p-3.5 bg-slate-900/80 border border-slate-800' : 'px-2.5 py-2'} rounded-2xl ${active ? 'bg-cyan-600/20 border border-cyan-500/40 text-white' : 'hover:bg-slate-800/60 text-slate-300'} transition text-left">
+                        <div class="flex items-center gap-2.5 min-w-0">
+                            <div class="relative shrink-0">
+                                <div class="w-9 h-9 rounded-full flex items-center justify-center text-xs font-bold text-white" style="background:${escapeHtml(c.color || getAvatarColor(c.username))}">${escapeHtml(getInitials(c.username))}</div>
+                                ${isOnline ? '<span class="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 border-2 border-slate-950"></span>' : ''}
+                            </div>
+                            <div class="min-w-0">
+                                <div class="flex items-center gap-1.5">
+                                    <p class="text-xs font-bold text-white truncate">${escapeHtml(c.username)}</p>
+                                    ${c.isSelf ? '<span class="text-[10px] text-cyan-300 font-semibold">(Sinä)</span>' : ''}
+                                </div>
+                                <p class="text-[11px] text-slate-400 truncate">${escapeHtml(preview)}</p>
+                            </div>
+                        </div>
+                        <div class="flex flex-col items-end gap-1 shrink-0">
+                            ${timeStr ? `<span class="text-[10px] text-slate-500">${timeStr}</span>` : ''}
+                            ${unread > 0 ? `<span class="px-2 py-0.5 rounded-full bg-rose-500 text-[10px] font-bold text-white">${unread}</span>` : ''}
+                        </div>
+                    </button>
+                `;
+            }).join('');
+
+            pcList.innerHTML = buildHtml(false);
+            mobList.innerHTML = buildHtml(true);
+        }
+
+        ['pc-dm-search', 'mobile-dm-search'].forEach(id => {
+            document.getElementById(id).addEventListener('input', (e) => {
+                state.dmSearchQuery = e.target.value;
+                renderUsersLists();
+            });
+        });
+
+        document.addEventListener('click', (e) => {
+            const grpBtn = e.target.closest('button[data-open-group]');
+            if (grpBtn) {
+                const grp = state.groupsCache.find(g => g.id === grpBtn.dataset.openGroup);
+                if (grp) switchChannel('group', grp.id, grp);
+                return;
+            }
+            const dmBtn = e.target.closest('button[data-open-dm]');
+            if (dmBtn) {
+                switchChannel('dm', dmBtn.dataset.roomId, dmBtn.dataset.openDm);
+            }
+        });
+
+        // Luo ryhmä -modaali
+        const groupModal = document.getElementById('create-group-modal');
+        function openGroupModal() {
+            const list = document.getElementById('group-members-list');
+            const myKey = getUsernameKey(state.currentUser?.username);
+            const others = state.accountsCache.filter(a => getUsernameKey(a.username) !== myKey);
+            if (!others.length) {
+                list.innerHTML = '<p class="text-xs text-slate-400 p-2">Voit luoda ryhmän jo nyt (sinä olet mukana) ja lisätä muita myöhemmin.</p>';
+            } else {
+                list.innerHTML = others.map(u => `
+                    <label class="flex items-center gap-2.5 p-2 rounded-xl hover:bg-slate-800/70 cursor-pointer">
+                        <input type="checkbox" value="${escapeHtml(u.username)}" class="group-member-cb rounded border-slate-600 text-indigo-500 focus:ring-indigo-500" />
+                        <span class="text-xs font-medium text-white">${escapeHtml(u.username)}</span>
+                    </label>
+                `).join('');
+            }
+            document.getElementById('group-name-input').value = '';
+            groupModal.classList.remove('hidden');
+        }
+        document.getElementById('pc-create-group-btn').addEventListener('click', openGroupModal);
+        document.getElementById('mobile-create-group-btn').addEventListener('click', openGroupModal);
+        document.getElementById('close-group-modal').addEventListener('click', () => groupModal.classList.add('hidden'));
+        document.getElementById('cancel-group-btn').addEventListener('click', () => groupModal.classList.add('hidden'));
+
+        document.getElementById('create-group-form').addEventListener('submit', (e) => {
+            e.preventDefault();
+            if (!state.currentUser) return;
+            const name = document.getElementById('group-name-input').value.trim();
+            if (!name) return;
+            const selected = Array.from(document.querySelectorAll('.group-member-cb:checked')).map(cb => cb.value);
+            const members = Array.from(new Set([state.currentUser.username, ...selected]));
+            const grpId = makeUniqueId('grp');
+            const payload = {
+                id: grpId,
+                name,
+                members,
+                createdBy: state.currentUser.username,
+                createdAt: Date.now()
+            };
+            groupModal.classList.add('hidden');
+            publishLive('groups', grpId, payload);
+            showToast(`Ryhmä "${name}" luotu!`, 'success');
+            switchChannel('group', grpId, payload);
+        });
+
+        // Muokkaa ryhmää -modaali (nimi, jäsenet, poisto)
+        const editGroupModal = document.getElementById('edit-group-modal');
+        let editingGroupMembersSet = new Set();
+
+        function renderEditGroupMembersList() {
+            const list = document.getElementById('edit-group-members-list');
+            if (!list) return;
+            const allNames = new Set(Array.from(editingGroupMembersSet));
+            state.accountsCache.forEach(a => { if (a.username) allNames.add(a.username); });
+            if (state.currentUser?.username) allNames.add(state.currentUser.username);
+
+            list.innerHTML = Array.from(allNames).sort((a, b) => a.localeCompare(b, 'fi')).map(uname => {
+                const checked = editingGroupMembersSet.has(uname);
+                const isMe = getUsernameKey(uname) === getUsernameKey(state.currentUser?.username);
+                return `
+                    <label class="flex items-center justify-between gap-2.5 p-2 rounded-xl hover:bg-slate-800/70 cursor-pointer">
+                        <div class="flex items-center gap-2.5">
+                            <input type="checkbox" value="${escapeHtml(uname)}" ${checked ? 'checked' : ''} ${isMe ? 'disabled' : ''} class="edit-group-member-cb rounded border-slate-600 text-indigo-500 focus:ring-indigo-500" />
+                            <span class="text-xs font-medium text-white">${escapeHtml(uname)} ${isMe ? '<span class="text-cyan-300">(Sinä)</span>' : ''}</span>
+                        </div>
+                    </label>
+                `;
+            }).join('');
+        }
+
+        document.getElementById('room-edit-group-btn').addEventListener('click', () => {
+            if (state.activeChannel !== 'group' || !state.activeRoomId) return;
+            const grp = liveStore.groups.get(state.activeRoomId) || state.activeRoomTarget;
+            if (!grp) return;
+            document.getElementById('edit-group-name-input').value = grp.name || '';
+            document.getElementById('edit-group-add-member').value = '';
+            editingGroupMembersSet = new Set(grp.members || [state.currentUser?.username].filter(Boolean));
+            renderEditGroupMembersList();
+            editGroupModal.classList.remove('hidden');
+        });
+
+        document.getElementById('edit-group-members-list').addEventListener('change', (e) => {
+            const cb = e.target.closest('.edit-group-member-cb');
+            if (!cb) return;
+            if (cb.checked) editingGroupMembersSet.add(cb.value);
+            else editingGroupMembersSet.delete(cb.value);
+        });
+
+        document.getElementById('edit-group-add-member-btn').addEventListener('click', () => {
+            const inp = document.getElementById('edit-group-add-member');
+            const name = inp.value.trim();
+            if (!name) return;
+            editingGroupMembersSet.add(name);
+            inp.value = '';
+            renderEditGroupMembersList();
+            showToast(`Lisätty "${name}" jäsenlistaan — klikkaa Tallenna.`, 'info');
+        });
+
+        document.getElementById('close-edit-group-modal').addEventListener('click', () => editGroupModal.classList.add('hidden'));
+        document.getElementById('cancel-edit-group-btn').addEventListener('click', () => editGroupModal.classList.add('hidden'));
+
+        document.getElementById('edit-group-form').addEventListener('submit', (e) => {
+            e.preventDefault();
+            if (!state.currentUser || !state.activeRoomId) return;
+            const newName = document.getElementById('edit-group-name-input').value.trim();
+            if (!newName) return;
+            editingGroupMembersSet.add(state.currentUser.username);
+            const members = Array.from(editingGroupMembersSet);
+            const prev = liveStore.groups.get(state.activeRoomId) || state.activeRoomTarget || { id: state.activeRoomId };
+            const updated = { ...prev, name: newName, members, updatedAt: Date.now() };
+            editGroupModal.classList.add('hidden');
+            state.activeRoomTarget = updated;
+            publishLive('groups', state.activeRoomId, updated);
+            showToast(`Ryhmä "${newName}" päivitetty!`, 'success');
+        });
+
+        document.getElementById('delete-group-btn').addEventListener('click', () => {
+            if (!state.activeRoomId) return;
+            const grpId = state.activeRoomId;
+            const grpName = state.activeRoomTarget?.name || 'ryhmä';
+            editGroupModal.classList.add('hidden');
+            openConfirmModal('Poista ryhmä?', `Haluatko varmasti poistaa ryhmän "${grpName}" kaikilta jäseniltä?`, 'Poista ryhmä', () => {
+                publishLive('groups', grpId, null);
+                switchChannel(state.deviceMode === 'mobile' ? 'groups-list' : 'public');
+                showToast(`Ryhmä "${grpName}" poistettu.`, 'info');
+            });
+        });
+
+        // Muokkaa profiilia -modaali (käyttäjänimi, väri, salasana)
+        const editProfileModal = document.getElementById('edit-profile-modal');
+        const PROFILE_COLORS = ['#6366f1', '#ec4899', '#06b6d4', '#10b981', '#f59e0b', '#8b5cf6', '#ef4444', '#14b8a6'];
+
+        function renderProfileColorPicker() {
+            const picker = document.getElementById('profile-color-picker');
+            if (!picker) return;
+            picker.innerHTML = PROFILE_COLORS.map(c => `
+                <button type="button" data-pick-color="${c}" class="w-8 h-8 rounded-full border-2 transition ${state.selectedProfileColor === c ? 'border-white scale-110' : 'border-transparent opacity-80 hover:opacity-100'}" style="background:${c}"></button>
+            `).join('');
+        }
+
+        function openEditProfileModal() {
+            if (!state.currentUser) return;
+            document.getElementById('edit-profile-name').value = state.currentUser.username || '';
+            document.getElementById('edit-profile-password').value = '';
+            document.getElementById('edit-profile-error').classList.add('hidden');
+            state.selectedProfileColor = state.currentUser.color || '#6366f1';
+            renderProfileColorPicker();
+            editProfileModal.classList.remove('hidden');
+        }
+
+        document.getElementById('pc-edit-profile-btn').addEventListener('click', openEditProfileModal);
+        document.getElementById('mobile-edit-profile-btn').addEventListener('click', openEditProfileModal);
+        document.getElementById('close-edit-profile-modal').addEventListener('click', () => editProfileModal.classList.add('hidden'));
+        document.getElementById('cancel-edit-profile-btn').addEventListener('click', () => editProfileModal.classList.add('hidden'));
+
+        document.getElementById('profile-color-picker').addEventListener('click', (e) => {
+            const btn = e.target.closest('button[data-pick-color]');
+            if (!btn) return;
+            state.selectedProfileColor = btn.dataset.pickColor;
+            renderProfileColorPicker();
+        });
+
+        document.getElementById('edit-profile-form').addEventListener('submit', (e) => {
+            e.preventDefault();
+            if (!state.currentUser) return;
+            const errEl = document.getElementById('edit-profile-error');
+            errEl.classList.add('hidden');
+
+            const newName = document.getElementById('edit-profile-name').value.trim();
+            const newPw = document.getElementById('edit-profile-password').value;
+
+            if (newName.length < 2) {
+                errEl.textContent = 'Nimen tulee olla vähintään 2 merkkiä pitkä.';
+                errEl.classList.remove('hidden');
+                return;
+            }
+            if (newPw && newPw.length < 4) {
+                errEl.textContent = 'Uuden salasanan tulee olla vähintään 4 merkkiä pitkä.';
+                errEl.classList.remove('hidden');
+                return;
+            }
+
+            const accountKey = state.currentUser.accountKey || getUsernameKey(state.currentUser.username);
+            const prev = liveStore.accounts.get(accountKey) || {};
+            const updatedAcc = {
+                ...prev,
+                username: newName,
+                userKey: accountKey,
+                color: state.selectedProfileColor,
+                online: true,
+                lastSeen: Date.now()
+            };
+            if (newPw) updatedAcc.passwordHash = hashPassword(newPw);
+
+            state.currentUser.username = newName;
+            state.currentUser.color = state.selectedProfileColor;
+
+            document.getElementById('pc-user-name').textContent = newName;
+            const avatarEl = document.getElementById('pc-user-avatar');
+            avatarEl.textContent = getInitials(newName);
+            avatarEl.style.backgroundColor = state.selectedProfileColor;
+
+            publishLive('accounts', accountKey, updatedAcc);
+            renderPublicMessages();
+            if (state.activeChannel === 'dm' || state.activeChannel === 'group') renderRoomMessages();
+            editProfileModal.classList.add('hidden');
+            showToast('Profiili ja nimi päivitetty!', 'success');
+        });
+
+        // Uusi yksityisviesti -modaali
+        const newDmModal = document.getElementById('new-dm-modal');
+        function openNewDmModal() {
+            document.getElementById('new-dm-username').value = '';
+            newDmModal.classList.remove('hidden');
+        }
+        document.getElementById('pc-new-dm-btn').addEventListener('click', openNewDmModal);
+        document.getElementById('mobile-new-dm-btn').addEventListener('click', openNewDmModal);
+        document.getElementById('close-new-dm-modal').addEventListener('click', () => newDmModal.classList.add('hidden'));
+        document.getElementById('cancel-new-dm-btn').addEventListener('click', () => newDmModal.classList.add('hidden'));
+        document.getElementById('new-dm-form').addEventListener('submit', (e) => {
+            e.preventDefault();
+            if (!state.currentUser) return;
+            const target = document.getElementById('new-dm-username').value.trim();
+            if (!target) return;
+            newDmModal.classList.add('hidden');
+            const roomId = getDmRoomId(state.currentUser.username, target);
+            switchChannel('dm', roomId, target);
+        });
+
+        // Huoneviestien piirto (Ryhmä & DM)
+        function renderRoomMessages() {
+            const container = document.getElementById('room-messages');
+            if (!container || !state.currentUser) return;
+            const isGroup = state.activeChannel === 'group';
+            const msgs = isGroup
+                ? state.groupMessagesCache.filter(m => m.groupId === state.activeRoomId)
+                : state.dmMessagesCache.filter(m => m.roomId === state.activeRoomId);
+
+            if (!msgs.length) {
+                container.innerHTML = `
+                    <div class="h-full flex flex-col items-center justify-center text-center py-12 text-slate-400">
+                        <p class="font-bold text-white">Ei vielä viestejä</p>
+                        <p class="text-xs text-slate-400 mt-1">Aloita keskustelu lähettämällä ensimmäinen viesti!</p>
+                    </div>
+                `;
+                return;
+            }
+
+            const myKey = getUsernameKey(state.currentUser.username);
+            container.innerHTML = msgs.map(m => {
+                const senderName = isGroup ? m.username : m.from;
+                const isMine = getUsernameKey(senderName) === myKey;
+                const isEditing = state.editingRoomMsgId === m.id;
+                const editedTag = m.edited ? '<span class="text-[10px] opacity-60 ml-1">(muokattu)</span>' : '';
+
+                let ticks = '';
+                if (!isGroup && isMine) {
+                    if (m.readAt) ticks = '<span class="text-cyan-300 font-bold ml-1" title="Luettu">✓✓</span>';
+                    else if (m.deliveredAt) ticks = '<span class="text-slate-200/80 ml-1" title="Toimitettu">✓✓</span>';
+                    else ticks = '<span class="text-slate-200/60 ml-1" title="Lähetetty">✓</span>';
+                }
+
+                if (isEditing) {
+                    return `
+                        <div class="flex ${isMine ? 'justify-end' : 'justify-start'}">
+                            <div class="max-w-[85%] sm:max-w-[70%] w-full rounded-2xl bg-slate-800 border border-cyan-500/50 p-3 space-y-2">
+                                <input type="text" id="edit-room-input-${m.id}" value="${escapeHtml(m.text)}" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-sm text-white focus:outline-none focus:ring-2 focus:ring-cyan-500" />
+                                <div class="flex justify-end gap-2">
+                                    <button data-room-action="cancel" data-id="${m.id}" class="px-3 py-1 rounded-lg bg-slate-700 text-xs text-slate-200">Peruuta</button>
+                                    <button data-room-action="save" data-id="${m.id}" class="px-3 py-1 rounded-lg bg-cyan-600 text-xs font-semibold text-white">Tallenna</button>
+                                </div>
+                            </div>
+                        </div>
+                    `;
+                }
+
+                return `
+                    <div class="group flex items-end gap-2.5 ${isMine ? 'justify-end' : 'justify-start'}">
+                        ${!isMine ? `<div class="w-8 h-8 rounded-full flex items-center justify-center text-[11px] font-bold text-white shrink-0" style="background:${escapeHtml(m.color || getAvatarColor(senderName))}">${escapeHtml(getInitials(senderName))}</div>` : ''}
+                        <div class="max-w-[82%] sm:max-w-[70%] rounded-2xl px-4 py-2.5 ${isMine ? 'bg-gradient-to-br from-cyan-600 to-indigo-600 text-white rounded-br-md' : 'bg-slate-800/90 text-slate-100 border border-slate-700/60 rounded-bl-md'}">
+                            <div class="flex items-center justify-between gap-3 mb-0.5">
+                                <span class="text-[11px] font-bold ${isMine ? 'text-cyan-100' : 'text-cyan-300'}">${escapeHtml(senderName)}</span>
+                                <span class="text-[10px] opacity-70">${formatTime(m.createdAt)}${ticks}</span>
+                            </div>
+                            <p class="text-sm whitespace-pre-wrap break-words leading-relaxed">${escapeHtml(m.text)}${editedTag}</p>
+                            ${isMine ? `
+                                <div class="flex items-center justify-end gap-2 mt-1.5 opacity-75 group-hover:opacity-100 text-[11px]">
+                                    <button data-room-action="edit" data-id="${m.id}" class="hover:underline text-cyan-100">Muokkaa</button>
+                                    <button data-room-action="delete" data-id="${m.id}" class="hover:underline text-rose-200">Poista</button>
+                                </div>
+                            ` : ''}
+                        </div>
+                    </div>
+                `;
+            }).join('');
+            container.scrollTop = container.scrollHeight;
+        }
+
+        document.getElementById('room-input').addEventListener('input', () => emitTypingStatus());
+
+        document.getElementById('room-form').addEventListener('submit', (e) => {
+            e.preventDefault();
+            if (!state.currentUser || !state.activeRoomId) return;
+            const input = document.getElementById('room-input');
+            const text = input.value.trim();
+            if (!text) return;
+            input.value = '';
+
+            if (state.activeChannel === 'group') {
+                const msgId = makeUniqueId('gm');
+                const payload = {
+                    id: msgId,
+                    groupId: state.activeRoomId,
+                    username: state.currentUser.username,
+                    color: state.currentUser.color,
+                    text,
+                    senderDeviceId: DEVICE_ID,
+                    createdAt: Date.now()
+                };
+                state.seenMessageIds.add(`grp_${msgId}`);
+                publishLive('groupmsg', msgId, payload);
+            } else {
+                const msgId = makeUniqueId('dm');
+                const payload = {
+                    id: msgId,
+                    roomId: state.activeRoomId,
+                    from: state.currentUser.username,
+                    fromKey: getUsernameKey(state.currentUser.username),
+                    to: state.activeRoomTarget,
+                    toKey: getUsernameKey(state.activeRoomTarget),
+                    color: state.currentUser.color,
+                    text,
+                    senderDeviceId: DEVICE_ID,
+                    createdAt: Date.now(),
+                    deliveredAt: null,
+                    readAt: null
+                };
+                state.seenMessageIds.add(`dm_${msgId}`);
+                publishLive('dm', msgId, payload);
+            }
+        });
+
+        document.getElementById('room-messages').addEventListener('click', (e) => {
+            const btn = e.target.closest('button[data-room-action]');
+            if (!btn) return;
+            const action = btn.dataset.roomAction;
+            const id = btn.dataset.id;
+            const isGroup = state.activeChannel === 'group';
+            const kind = isGroup ? 'groupmsg' : 'dm';
+
+            if (action === 'edit') {
+                state.editingRoomMsgId = id;
+                renderRoomMessages();
+            } else if (action === 'cancel') {
+                state.editingRoomMsgId = null;
+                renderRoomMessages();
+            } else if (action === 'save') {
+                const inp = document.getElementById(`edit-room-input-${id}`);
+                const newText = inp ? inp.value.trim() : '';
+                if (!newText) return;
+                state.editingRoomMsgId = null;
+                const map = isGroup ? liveStore.groupMessages : liveStore.dmMessages;
+                const prev = map.get(id);
+                if (prev) {
+                    publishLive(kind, id, { ...prev, text: newText, edited: true });
+                    showToast('Viestiä muokattu.', 'success');
+                }
+            } else if (action === 'delete') {
+                openConfirmModal('Poista viesti?', 'Haluatko varmasti poistaa tämän viestin?', 'Poista', () => {
+                    publishLive(kind, id, null);
+                    showToast('Viesti poistettu.', 'info');
+                });
+            }
+        });
+
+        // =====================================================================
+        // 10. YKSITYINEN AI-CHAT (TOIMII SUORAAN ILMAN OMAA AVAINTA)
+        // =====================================================================
+        const aiKeyModal = document.getElementById('ai-key-modal');
+        document.getElementById('open-ai-key-btn').addEventListener('click', () => {
+            document.getElementById('ai-key-input').value = runtimeGeminiApiKey || '';
+            aiKeyModal.classList.remove('hidden');
+        });
+        document.getElementById('close-ai-key-modal').addEventListener('click', () => aiKeyModal.classList.add('hidden'));
+        document.getElementById('cancel-ai-key-btn').addEventListener('click', () => aiKeyModal.classList.add('hidden'));
+        document.getElementById('ai-key-form').addEventListener('submit', (e) => {
+            e.preventDefault();
+            runtimeGeminiApiKey = document.getElementById('ai-key-input').value.trim();
+            aiKeyModal.classList.add('hidden');
+            showToast(runtimeGeminiApiKey ? 'Gemini AI -avain tallennettu!' : 'AI-avain tyhjennetty.', 'success');
+        });
+
+        document.getElementById('clear-ai-btn').addEventListener('click', () => {
+            openConfirmModal('Tyhjennä AI-keskustelu?', 'Kaikki yksityiset AI-viestisi poistetaan tästä näkymästä.', 'Tyhjennä', () => {
+                state.aiHistory = [
+                    {
+                        role: 'model',
+                        text: `Keskustelu tyhjennetty! Miten voin auttaa sinua nyt, ${state.currentUser?.username || 'ystävä'}?`,
+                        isGreeting: true
+                    }
+                ];
+                state.editingAiIndex = null;
+                renderAiMessages();
+                showToast('AI-chat tyhjennetty.', 'info');
+            });
+        });
+
+        function renderAiMessages() {
+            const container = document.getElementById('ai-messages');
+            if (!container) return;
+
+            container.innerHTML = state.aiHistory.map((m, idx) => {
+                const isUser = m.role === 'user';
+                const isEditing = state.editingAiIndex === idx;
+
+                if (isEditing) {
+                    return `
+                        <div class="flex justify-end">
+                            <div class="max-w-[85%] sm:max-w-[75%] w-full rounded-2xl bg-slate-800 border border-purple-500/50 p-3 space-y-2">
+                                <input type="text" id="edit-ai-input-${idx}" value="${escapeHtml(m.text)}" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-sm text-white focus:outline-none focus:ring-2 focus:ring-purple-500" />
+                                <div class="flex justify-end gap-2">
+                                    <button data-ai-action="cancel" data-idx="${idx}" class="px-3 py-1 rounded-lg bg-slate-700 text-xs text-slate-200">Peruuta</button>
+                                    <button data-ai-action="save" data-idx="${idx}" class="px-3 py-1 rounded-lg bg-purple-600 text-xs font-semibold text-white">Tallenna</button>
+                                </div>
+                            </div>
+                        </div>
+                    `;
+                }
+
+                return `
+                    <div class="group flex items-end gap-2.5 ${isUser ? 'justify-end' : 'justify-start'}">
+                        ${!isUser ? `<div class="w-8 h-8 rounded-xl bg-purple-500/25 text-purple-300 flex items-center justify-center shrink-0 text-xs font-bold">AI</div>` : ''}
+                        <div class="max-w-[84%] sm:max-w-[74%] rounded-2xl px-4 py-2.5 ${isUser ? 'bg-gradient-to-br from-purple-600 to-indigo-600 text-white rounded-br-md' : 'bg-slate-800/90 text-slate-100 border border-purple-500/20 rounded-bl-md'}">
+                            <p class="text-sm whitespace-pre-wrap break-words leading-relaxed">${escapeHtml(m.text)}${m.edited ? '<span class="text-[10px] opacity-60 ml-1">(muokattu)</span>' : ''}</p>
+                            <div class="flex items-center justify-end gap-2 mt-1.5 opacity-70 group-hover:opacity-100 text-[11px]">
+                                ${isUser ? `<button data-ai-action="edit" data-idx="${idx}" class="hover:underline text-purple-100">Muokkaa</button>` : ''}
+                                ${!m.isGreeting ? `<button data-ai-action="delete" data-idx="${idx}" class="hover:underline text-rose-200">Poista</button>` : ''}
+                            </div>
+                        </div>
+                    </div>
+                `;
+            }).join('') + (state.isAiLoading ? `
+                <div class="flex items-center gap-2.5">
+                    <div class="w-8 h-8 rounded-xl bg-purple-500/25 text-purple-300 flex items-center justify-center text-xs font-bold">AI</div>
+                    <div class="rounded-2xl bg-slate-800/90 border border-purple-500/20 px-4 py-3 text-xs text-purple-300 animate-pulse">AI miettii vastausta...</div>
+                </div>
+            ` : '');
+
+            container.scrollTop = container.scrollHeight;
+        }
+
+        document.getElementById('ai-messages').addEventListener('click', (e) => {
+            const btn = e.target.closest('button[data-ai-action]');
+            if (!btn) return;
+            const action = btn.dataset.aiAction;
+            const idx = Number(btn.dataset.idx);
+
+            if (action === 'edit') {
+                state.editingAiIndex = idx;
+                renderAiMessages();
+            } else if (action === 'cancel') {
+                state.editingAiIndex = null;
+                renderAiMessages();
+            } else if (action === 'save') {
+                const inp = document.getElementById(`edit-ai-input-${idx}`);
+                const newText = inp ? inp.value.trim() : '';
+                if (!newText) return;
+                state.aiHistory[idx].text = newText;
+                state.aiHistory[idx].edited = true;
+                state.editingAiIndex = null;
+                renderAiMessages();
+            } else if (action === 'delete') {
+                state.aiHistory.splice(idx, 1);
+                renderAiMessages();
+            }
+        });
+
+        function buildLocalAiReply(prompt) {
+            const lower = prompt.toLowerCase();
+            if (lower.includes('moi') || lower.includes('hei') || lower.includes('terve')) {
+                return `Moikka ${state.currentUser?.username || ''}! Miten päiväsi menee? Voit kysyä minulta neuvoja, ideoita tai lisätä ilmaisen Gemini API -avaimen yläkulman "AI-avain"-napista täyden tekoälyn käyttöön.`;
+            }
+            if (lower.includes('kello') || lower.includes('aika')) {
+                return `Kello on tällä hetkellä ${new Date().toLocaleTimeString('fi-FI', { hour: '2-digit', minute: '2-digit' })}.`;
+            }
+            if (lower.includes('vitsi')) {
+                return 'Miksi tietokone meni lääkäriin? Koska sillä oli virus! 😄';
+            }
+            return `Sain viestisi: "${prompt}". Jos käytät sivustoa omalla verkkosivullasi, voit lisätä ilmaisen Gemini-avaimen yläkulman "AI-avain"-napista.`;
+        }
+
+        async function queryGeminiAi() {
+            const validTurns = state.aiHistory
+                .filter(m => !m.isGreeting && (m.role === 'user' || m.role === 'model'))
+                .map(m => ({ role: m.role, parts: [{ text: m.text }] }));
+
+            const firstUserIdx = validTurns.findIndex(t => t.role === 'user');
+            const contents = firstUserIdx >= 0 ? validTurns.slice(firstUserIdx) : [];
+            if (!contents.length) return 'Kirjoita minulle jotain, niin vastaan!';
+
+            const apiKey = runtimeGeminiApiKey || '';
+            const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${encodeURIComponent(apiKey)}`;
+            const payload = {
+                systemInstruction: {
+                    parts: [{ text: 'Olet ystävällinen, selkeä ja avulias suomenkielinen AI-avustaja KeskusteluHub-sovelluksessa. Vastaa aina suomeksi ja tiiviisti.' }]
+                },
+                contents
+            };
+
+            const delays = [1000, 2000, 4000];
+            let lastErr = null;
+            for (let attempt = 0; attempt <= delays.length; attempt++) {
+                try {
+                    const res = await fetch(url, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    });
+                    if (!res.ok) {
+                        if (res.status === 429 || res.status >= 500) throw new Error('Retryable ' + res.status);
+                        throw new Error('Gemini API error: ' + res.status);
+                    }
+                    const data = await res.json();
+                    const reply = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+                    if (!reply) throw new Error('Tyhjä AI-vastaus');
+                    return reply.trim();
+                } catch (err) {
+                    lastErr = err;
+                    if (attempt < delays.length) {
+                        await new Promise(r => setTimeout(r, delays[attempt]));
+                    }
+                }
+            }
+            throw lastErr || new Error('AI-yhteys epäonnistui');
+        }
+
+        document.getElementById('ai-form').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            if (state.isAiLoading) return;
+            const input = document.getElementById('ai-input');
+            const text = input.value.trim();
+            if (!text) return;
+            input.value = '';
+
+            state.aiHistory.push({ role: 'user', text });
+            state.isAiLoading = true;
+            renderAiMessages();
+
+            try {
+                const reply = await queryGeminiAi();
+                state.aiHistory.push({ role: 'model', text: reply });
+            } catch (err) {
+                console.warn('Gemini AI -kutsu epäonnistui, käytetään paikallista varavastaajaa:', err);
+                state.aiHistory.push({ role: 'model', text: buildLocalAiReply(text) });
+            } finally {
+                state.isAiLoading = false;
+                renderAiMessages();
+            }
+        });
+    </script>
+</body>
+</html>
